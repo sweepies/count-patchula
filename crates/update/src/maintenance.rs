@@ -1,5 +1,6 @@
 //! The `lockfile` update: a refresh plan over the lockfiles the enabled
-//! ecosystems claim, run once a day or in the repository's own windows.
+//! ecosystems claim, run in the windows the rules give it, or once a day
+//! without any.
 use crate::error::{Error, PlanError};
 use crate::{Hold, Plan, Planning, branch_name};
 use chrono::{DateTime, Utc};

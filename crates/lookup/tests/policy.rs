@@ -3140,6 +3140,25 @@ fn sorted_catalogs_stop_at_the_baseline_and_evaluate_as_a_full_read() {
     assert!(newest(&unmarked));
 }
 
+/// A refresh waits as long as the rules make its dependencies wait, though
+/// the rule that turned it on, by the lockfile's path, selects none of them.
+#[test]
+fn a_refresh_turned_on_by_its_lockfile_keeps_the_packages_waits() {
+    let path = "/repo/patchula.pkl";
+    let config = patchula_config::load_files(
+        path,
+        std::collections::BTreeMap::from([(
+            path.into(),
+            "amends \"PatchulaConfig.pkl\"\nrules { new Rule { select { updates { \"lockfile\" }; files { \"Cargo.lock\" } } apply { active = true } } new Rule { select { packages { \"crate-a\" } } apply { waitHours = 72 } } }\n".into(),
+        )]),
+    )
+    .unwrap();
+    let eval = Evaluator::new(&config, Default::default()).unwrap();
+    let mut dep = dependency("crate-a");
+    dep.file = "Cargo.toml".into();
+    assert_eq!(eval.lockfile_wait_hours([&dep]), Ok(Some(72)));
+}
+
 /// The refresh of whole lockfiles reads no catalog, so its wait does not
 /// decide how fresh one is kept.
 #[test]

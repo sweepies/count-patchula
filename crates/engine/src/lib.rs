@@ -1885,8 +1885,7 @@ mod tests {
             Some(projected)
         );
         let branches = &dry.actions.unwrap().branches;
-        assert_eq!(branches.len(), 2, "{branches:?}");
-        assert_eq!(branches[1].branch, "patchula/lock-file-maintenance");
+        assert_eq!(branches.len(), 1, "{branches:?}");
         assert_eq!(branches[0].files[0].path, "package.json");
         assert!(
             branches[0].files[0]

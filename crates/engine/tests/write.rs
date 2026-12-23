@@ -1331,6 +1331,20 @@ fn checkbox_config() -> patchula_config::Config {
     config.defaults.wait_hours = 0;
     config
 }
+/// [`checkbox_config`] with lockfile refreshes on, once a day.
+fn refreshing_config() -> patchula_config::Config {
+    let mut config = checkbox_config();
+    let mut rule = config
+        .rules
+        .iter()
+        .find(|rule| rule.select.updates == [patchula_words::Update::Lockfile])
+        .unwrap()
+        .clone();
+    rule.apply.active = Some(true);
+    rule.apply.windows = Some(Vec::new());
+    config.rules.push(rule);
+    config
+}
 
 #[tokio::test(start_paused = true)]
 async fn age_cached_catalogs_refresh_for_checked_pr_and_repository_controls_only() {
@@ -2245,7 +2259,7 @@ impl Refreshed {
         let files = BTreeMap::from([
             (
                 "patchula.pkl".into(),
-                "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\n".into(),
+                "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = true; windows = new Listing {} } } }\n".into(),
             ),
             ("package.json".into(), "{\"name\":\"app\"}\n".into()),
             (lockfile.into(), lock(before)),
@@ -2526,7 +2540,7 @@ async fn actions_lock_maintenance_commits_only_the_lock() {
     let files = BTreeMap::from([
         (
             "patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\nmanagers = new Listing { \"github-actions\" }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\nmanagers = new Listing { \"github-actions\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = true; windows = new Listing {} } } }\n".into(),
         ),
         (
             ".github/workflows/ci.yml".into(),
@@ -3358,7 +3372,7 @@ async fn an_unnameable_maintenance_branch_fails_only_its_repository() {
     let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
         .unwrap()
         .with_versions_host(false);
-    let mut config = checkbox_config();
+    let mut config = refreshing_config();
     config.prs.branch = format!("{}/", "a".repeat(224));
     let report = engine
         .run_at(
@@ -3486,7 +3500,7 @@ async fn lockfile_maintenance_plans_and_a_missing_runner_fails_the_branch() {
     let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
         .unwrap()
         .with_versions_host(false);
-    let config = checkbox_config();
+    let config = refreshing_config();
     let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
@@ -5102,11 +5116,6 @@ impl ThreeRepos {
         });
         let files = |lock: Option<(&str, &str)>| {
             let mut files = base_files();
-            // A refresh takes bun's serial lock after the update's run, and
-            // waiting for a file lock stops the paused clock.
-            files.get_mut("patchula.pkl").unwrap().push_str(
-                "rules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n",
-            );
             if let Some((directory, leaf)) = lock {
                 let manifest = files.remove("package.json").unwrap();
                 files.insert(format!("{directory}/package.json"), manifest);

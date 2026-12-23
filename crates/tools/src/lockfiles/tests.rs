@@ -822,11 +822,26 @@ fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
         public_only: Default::default(),
     }
 }
+/// `config` with lockfile refreshes on, once a day.
+fn refreshing(config: &Config) -> Config {
+    let mut config = config.clone();
+    let mut rule = config
+        .rules
+        .iter()
+        .find(|rule| rule.select.updates == [patchula_words::Update::Lockfile])
+        .unwrap()
+        .clone();
+    rule.apply.active = Some(true);
+    rule.apply.windows = Some(Vec::new());
+    config.rules.push(rule);
+    config
+}
 fn refresh(
     config: &Config,
     snapshot: &Snapshot,
 ) -> Result<Option<Plan>, patchula_update::PlanError> {
-    let planning = patchula_update::Planning::new(config, &[], snapshot)?;
+    let config = refreshing(config);
+    let planning = patchula_update::Planning::new(&config, &[], snapshot)?;
     maintenance(
         &repo(),
         &planning,
@@ -2308,7 +2323,7 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
         repo.commit = Some(base.trim().into());
         let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
         let mut snapshot = snapshot(&files);
-        let config = config();
+        let config = refreshing(&config());
         let mut p = maintenance(
             &repo,
             &patchula_update::Planning::new(&config, &[], &snapshot).unwrap(),
@@ -4212,7 +4227,7 @@ async fn mise_lock_maintenance_leaves_a_redirected_tool_as_locked() {
         ("mise.toml".to_string(), old.to_string()),
         ("mise.lock".to_string(), lock),
     ]);
-    let config = config();
+    let config = refreshing(&config());
     let dependencies = patchula_manager::Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&files))

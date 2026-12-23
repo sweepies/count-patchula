@@ -76,7 +76,16 @@ fn monday() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T01:00:00Z".parse().unwrap()
 }
 
-/// The refresh plan of a repository with a `Cargo.lock`, under `rules`.
+/// The rule that turns refreshes on, with their built-in windows.
+const WEEKLY: &str = "new Rule { select { updates { \"lockfile\" } } apply { active = true } }";
+/// The rule that turns refreshes on without windows, which is daily.
+const DAILY: &str = "new Rule { select { updates { \"lockfile\" } } apply { active = true; windows = new Listing {} } }";
+/// The default config with daily refreshes.
+fn refreshing() -> Config {
+    config_with(&format!("rules {{ {DAILY} }}"))
+}
+/// The refresh plan of a repository with a `Cargo.lock`, under `rules`. Its
+/// `defaults` have a daily window.
 fn refresh_at(
     rules: &str,
     since: Option<&str>,
@@ -86,9 +95,12 @@ fn refresh_at(
 ) -> Option<Plan> {
     let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
     let open = open.then(|| "patchula/lock-file-maintenance".to_owned());
+    let config = config_with(&format!(
+        "defaults {{ windows {{ new Window {{ cron {{ \"0 3 * * *\" }} }} }} }}\nrules {{ {rules} }}"
+    ));
     maintenance(
         &repo(),
-        &Planning::new(&config_with(rules), &[], &snapshot(&files)).unwrap(),
+        &Planning::new(&config, &[], &snapshot(&files)).unwrap(),
         since.map(|since| since.parse().unwrap()),
         now.parse().unwrap(),
         last,
@@ -101,7 +113,7 @@ async fn recorded(at: &str, hold: Hold) -> Option<LastRefresh> {
     let cache = patchula_cache::Cache::open(":memory:", Default::default())
         .await
         .unwrap();
-    let mut plan = refresh_at("", None, at, None, false).unwrap();
+    let mut plan = refresh_at(DAILY, None, at, None, false).unwrap();
     plan.hold(hold);
     record_refresh(&cache, &[plan], &[], at.parse().unwrap())
         .await
@@ -112,11 +124,11 @@ async fn recorded(at: &str, hold: Hold) -> Option<LastRefresh> {
         .unwrap()
 }
 
-/// Lockfiles are refreshed on the first run of each day, and an ordinary run
-/// in between keeps only the PR a refresh left open, or its refusal.
+/// Without windows, lockfiles are refreshed on the first run of each day, and
+/// an ordinary run in between keeps only the PR a refresh left open, or its refusal.
 #[tokio::test]
 async fn lockfiles_are_refreshed_once_a_day() {
-    let run = |now, last, open| refresh_at("", None, now, last, open);
+    let run = |now, last, open| refresh_at(DAILY, None, now, last, open);
     let first = run("2026-10-19T15:00:00Z", None, false).unwrap();
     assert_eq!(first.action().branch, "patchula/lock-file-maintenance");
     assert_eq!(first.action().status, BranchStatus::Planned);
@@ -143,17 +155,18 @@ async fn lockfiles_are_refreshed_once_a_day() {
     assert!(recorded("2026-10-19T15:00:00Z", blocked).await.is_none());
 }
 
-/// Windows replace the daily refresh: one that opened since the last refresh
-/// is due, however long ago the last run was.
+/// Refreshes are off until a rule turns them on, and then weekly whatever
+/// `defaults` says: a window that opened since the last refresh is due, however
+/// long ago the last run was.
 #[tokio::test]
 async fn a_refresh_follows_its_windows() {
-    let monday = "defaults { windows { new Window { cron { \"0 3 * * 1\" } } } }";
     let due = |since, now, last: Option<&LastRefresh>| {
-        refresh_at(monday, since, now, last, false).is_some()
+        refresh_at(WEEKLY, since, now, last, false).is_some()
     };
     assert!(!due(None, "2026-10-19T15:00:00Z", None));
     let before = Some("2026-10-19T02:00:00Z");
     assert!(due(before, "2026-10-19T15:00:00Z", None));
+    assert!(refresh_at("", before, "2026-10-19T15:00:00Z", None, false).is_none());
     let last = recorded("2026-10-19T15:00:00Z", Hold::LockfilesCurrent).await;
     let last = last.as_ref();
     assert!(!due(None, "2026-10-25T15:00:00Z", last));
@@ -167,7 +180,7 @@ async fn a_refresh_follows_its_windows() {
 fn rules_apply_to_lockfile_updates() {
     let rule = |select: &str, apply: &str| {
         refresh_at(
-            &format!("rules {{ new Rule {{ select {{ {select} }} apply {{ {apply} }} }} }}"),
+            &format!("{DAILY}\nnew Rule {{ select {{ {select} }} apply {{ {apply} }} }}"),
             None,
             "2026-10-19T15:00:00Z",
             None,
@@ -188,7 +201,7 @@ fn rules_apply_to_lockfile_updates() {
 fn mise_lock_is_refreshed_and_unlocked_manifests_need_no_job() {
     let files = BTreeMap::from([("mise.toml".into(), "[tools]\nnode='22.0.0'\n".into())]);
     let mut snapshot = snapshot(&files);
-    let config = config();
+    let config = refreshing();
     let dep = patchula_manager::Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&files))
@@ -302,7 +315,7 @@ fn actions_lock_maintenance_needs_the_lockfile() {
         (".github/workflows/ci.yml".to_owned(), workflow.to_owned()),
         ("Cargo.lock".to_owned(), "version = 4\n".to_owned()),
     ]);
-    let config = config();
+    let config = refreshing();
     let jobs = |files: &BTreeMap<String, String>| {
         maintenance(
             &repo(),
@@ -2656,7 +2669,7 @@ mod goldens {
         ]);
         let plan = maintenance(
             &repo(),
-            &Planning::new(&config(), &[], &snapshot(&files)).unwrap(),
+            &Planning::new(&refreshing(), &[], &snapshot(&files)).unwrap(),
             None,
             monday(),
             None,
@@ -3113,8 +3126,7 @@ fn broken_current_rule() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
-                .into(),
+            format!("amends \"PatchulaConfig.pkl\"\nrules {{ {DAILY} new Rule {{ select {{ current = \"semver:>>1\" }} apply {{ waitHours = 72 }} }} }}\n"),
         )]),
     )
     .unwrap()

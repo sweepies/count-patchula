@@ -35,8 +35,9 @@ GitHub.com, and the CLI updates local checkouts directly.
 - **Dependency dashboard.** Lists advisories by severity, updates held back by
   release age, windows or PR limits, failed lookups and closed updates, with
   checkboxes to trigger or batch them.
-- **Lockfile refresh.** One daily PR moves everything the manifests already
-  allow, transitive dependencies included, without editing them.
+- **Lockfile refresh.** One PR a week, once a rule turns it on, moves everything
+  the manifests already allow, transitive dependencies included, without editing
+  them.
 - **Local checkout updates.** `patchula lookup`, `patchula apply` and the
   [TUI](/guide/tui/) work before you push. Dependabot operates through PRs only.
 - **Multi-repository scaling.** One server shares warm caches, lockfile tools
