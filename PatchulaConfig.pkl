@@ -136,8 +136,9 @@ class Window {
 class Policy {
   active: Boolean = true
   /// `exact` pins every declaration. The built-in rules below set `preserve`
-  /// for Cargo, pyproject, Bundler and Composer. A mise tool at a partial
-  /// version or `latest` is preserved too, for `mise.lock` to resolve.
+  /// for npm, Bun, Cargo, pyproject, Bundler and Composer, whose lockfiles
+  /// record the versions. A mise tool at a partial version or `latest` is
+  /// preserved too, for `mise.lock` to resolve.
   versions: VersionPolicy = "exact"
   /// `lts` keeps releases on the catalog's `lts` dist-tag line; `stable`,
   /// the default, selects the newest release the other rules allow.
@@ -338,10 +339,10 @@ defaults: Policy = new {}
 /// 1. Reference data (CA root bundles, time zone data, the public suffix list)
 ///    is only useful while current, so its updates skip the release-age wait
 ///    and schedule windows, get their own PR and merge once checks pass.
-/// 2. Cargo, pyproject, Bundler and Composer keep one version per package and a
-///    lockfile, so their ranges are preserved and a release a range already
-///    allows moves only the lockfile. The two rules set different fields, so
-///    their order does not matter; both come before yours.
+/// 2. npm, Bun, Cargo, pyproject, Bundler and Composer record the versions they
+///    install in a lockfile, so their ranges are preserved and a release a
+///    range already allows moves only the lockfile. The two rules set different
+///    fields, so their order does not matter; both come before yours.
 ///
 /// Later rules can change either.
 rules: Listing<Rule> = new {
@@ -357,8 +358,10 @@ rules: Listing<Rule> = new {
   }
   new Rule {
     note =
-      "One version per package plus a lockfile: keep ranges, so a pin cannot clash with another requirement on the same package, and move the lock for releases inside them."
-    select { managers = new Listing { "cargo"; "pyproject"; "bundler"; "composer" } }
+      "A lockfile records the installed versions: keep ranges, so a pin cannot clash with another requirement on the same package, and move the lock for releases inside them."
+    select {
+      managers = new Listing { "npm"; "bun"; "cargo"; "pyproject"; "bundler"; "composer" }
+    }
     apply { versions = "preserve" }
   }
 }

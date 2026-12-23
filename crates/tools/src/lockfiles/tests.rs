@@ -44,6 +44,7 @@ mod real_mise_download_store;
 mod real_mise_layouts;
 mod real_mise_relock;
 mod real_new_locks;
+mod real_node_ranges;
 mod real_node_sources;
 mod real_npm_moves;
 mod real_pkl_project;
@@ -5106,9 +5107,7 @@ fn npm_change(value: &str) -> patchula_update::Change {
     }
 }
 
-/// A lock the runner reads back must prove the target, aube-lock.yaml included;
-/// only pnpm and Yarn locks, which it cannot read, defer to the
-/// unchanged-lockfile rule.
+/// Every Node lock must prove the target.
 #[test]
 fn readable_locks_must_resolve_the_requested_version() {
     let config = config();
@@ -5126,9 +5125,10 @@ fn readable_locks_must_resolve_the_requested_version() {
     for lock in ["pnpm-lock.yaml", "yarn.lock"] {
         let files = BTreeMap::from([
             ("package.json".to_string(), manifest.to_string()),
-            (lock.to_string(), "unread\n".to_string()),
+            (lock.to_string(), "lockfileVersion: '9.0'\n".to_string()),
         ]);
-        validate_targets(&p, &config, &files).unwrap_or_else(|e| panic!("{lock}: {e}"));
+        let error = validate_targets(&p, &config, &files).unwrap_err();
+        assert!(error.contains("did not resolve fixture"), "{lock}: {error}");
     }
     // aube-lock.yaml is read back: the version aube locked has to be the target.
     let aube = |version: &str| {
@@ -10361,7 +10361,7 @@ async fn bundler_fails_when_the_lock_does_not_move() {
     let mut snapshot = snapshot(&files);
     let config = config();
     let (mut p, _) = lock_only_plan(
-        "bundler", "rubygems", &files, "Gemfile", "rake", "13.0.6", "14.0.0",
+        "bundler", "rubygems", &files, "Gemfile", "rake", "13.0.6", "13.2.0",
     );
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Error, "{:?}", p.action());

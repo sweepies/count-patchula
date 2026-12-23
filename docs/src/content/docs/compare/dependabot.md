@@ -98,5 +98,4 @@ GitHub.com, and the CLI updates local checkouts directly.
 The default limit of ten concurrent PRs applies only to ordinary updates; the
 rest are listed on the dashboard, and security fixes ignore it. See
 [departures from Renovate](/renovate/departures/) for other defaults that
-also affect Dependabot users, such as [exact npm pins](/renovate/departures/#npm-range-edits)
-and [digest pins](/renovate/departures/#explicit-defaults).
+also affect Dependabot users, such as [digest pins](/renovate/departures/#explicit-defaults).

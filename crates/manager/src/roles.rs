@@ -17,9 +17,6 @@ use patchula_words::Manager;
 pub struct LockNames {
     pub supported: &'static [&'static str],
     pub unsupported: &'static [&'static str],
-    /// Supported locks whose text the Count parses back, where that
-    /// differs from `supported`.
-    pub readable: &'static [&'static str],
     /// Supported locks the tool reads only for its own project, at or above
     /// its directory; the others (npm's, which a linked package's own lock
     /// can steer) count wherever they are.
@@ -132,6 +129,11 @@ pub fn leaf(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The folder holding `path`, empty at the repository root.
+pub(crate) fn directory(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
 pub(crate) fn named(names: &[&str], path: &str) -> bool {
     names.contains(&leaf(path))
 }
@@ -193,7 +195,7 @@ const MISE_MANIFESTS: &[&str] = &[
 ];
 
 const NODE_MANIFEST: &[&str] = &[PACKAGE_JSON];
-/// npm's lockfiles: the ones it regenerates and the ones it parses back.
+/// npm's lockfiles. npm itself reads a shrinkwrap over a `package-lock.json`.
 const NPM_LOCKS: &[&str] = &[PACKAGE_LOCK, SHRINKWRAP, AUBE_LOCK, PNPM_LOCK, YARN_LOCK];
 /// Node's runtime pins.
 pub(crate) const NODE_UNLOCKED: &[&str] = &[".nvmrc", ".node-version"];
@@ -230,7 +232,6 @@ const NONE: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[],
         unsupported: &[],
-        readable: &[],
         project: &[],
     },
     unlocked: &[],
@@ -242,7 +243,6 @@ const NPM: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: NPM_LOCKS,
         unsupported: &["bun.lockb"],
-        readable: &[PACKAGE_LOCK, SHRINKWRAP, AUBE_LOCK],
         project: &[AUBE_LOCK, PNPM_LOCK, YARN_LOCK],
     },
     unlocked: NODE_UNLOCKED,
@@ -298,7 +298,6 @@ const BUN: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[BUN_LOCK],
         unsupported: &[],
-        readable: &[BUN_LOCK],
         project: &[BUN_LOCK],
     },
     unlocked: NODE_UNLOCKED,
@@ -344,7 +343,6 @@ const PYPROJECT_FILES: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: PYTHON_LOCKS,
         unsupported: &["Pipfile.lock"],
-        readable: &[],
         project: PYTHON_LOCKS,
     },
     unlocked: &[PYTHON_VERSION],
@@ -393,7 +391,6 @@ const BUNDLER: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[GEMFILE_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[GEMFILE_LOCK],
     },
     unlocked: &[],
@@ -432,7 +429,6 @@ const COMPOSER: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[COMPOSER_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[COMPOSER_LOCK],
     },
     unlocked: &[],
@@ -457,7 +453,6 @@ const CARGO: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[CARGO_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[CARGO_LOCK],
     },
     unlocked: RUST_TOOLCHAINS,
@@ -526,7 +521,6 @@ const TERRAFORM: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[TERRAFORM_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[TERRAFORM_LOCK],
     },
     unlocked: &[TERRAFORM_VERSION],
@@ -557,7 +551,6 @@ const NUGET: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[NUGET_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[],
     },
     unlocked: &[],
@@ -661,7 +654,6 @@ const GRADLE: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[],
         unsupported: &[GRADLE_LOCKFILE],
-        readable: &[],
         project: &[],
     },
     unlocked: &[],
@@ -686,7 +678,6 @@ const MISE: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[patchula_mise::paths::LockName::BASE],
         unsupported: &[],
-        readable: &[],
         project: &[],
     },
     unlocked: &[patchula_mise::paths::TOOL_VERSIONS],
@@ -724,7 +715,6 @@ const NIX: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[FLAKE_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[],
     },
     unlocked: &[],
@@ -749,7 +739,6 @@ const APM: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: &[APM_LOCK],
         unsupported: &[],
-        readable: &[],
         project: &[],
     },
     unlocked: &[],
@@ -778,7 +767,6 @@ const HELM: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: HELM_LOCKS,
         unsupported: &[],
-        readable: HELM_LOCKS,
         project: &[],
     },
     unlocked: &[],
@@ -806,7 +794,6 @@ const PKL: EcoFiles = EcoFiles {
     locks: LockNames {
         supported: PKL_LOCKS,
         unsupported: &[],
-        readable: PKL_LOCKS,
         project: &[],
     },
     unlocked: &[],
@@ -1177,7 +1164,7 @@ mod tests {
     #[test]
     fn managers_without_lockfiles_or_manifests_report_none() {
         let go = files(Manager::Go).locks;
-        assert!(go.supported.is_empty() && go.unsupported.is_empty() && go.readable.is_empty());
+        assert!(go.supported.is_empty() && go.unsupported.is_empty());
         assert!(
             files(Manager::Gradle)
                 .locks

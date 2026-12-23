@@ -43,7 +43,7 @@ fn catalog(values: &[&str]) -> Catalog {
 }
 
 #[test]
-fn peer_support_ranges_widen_without_pins_while_installed_dependencies_remain_exact() {
+fn peer_support_ranges_widen_while_installed_dependencies_shift() {
     let eval = Evaluator::new(&config("benchmark-public"), Default::default()).unwrap();
     for (kind, current, target, expected) in [
         (DependencyKind::Peer, "^5", "7.0.2", "^5 || ^7.0.0"),
@@ -54,8 +54,8 @@ fn peer_support_ranges_widen_without_pins_while_installed_dependencies_remain_ex
             "^5 || ^7.0.0 || ^8.0.0",
         ),
         (DependencyKind::Peer, "2026.9.8", "2026.10.1", "2026.10.1"),
-        (DependencyKind::Production, "^5", "7.0.2", "7.0.2"),
-        (DependencyKind::Development, "^5", "7.0.2", "7.0.2"),
+        (DependencyKind::Production, "^5", "7.0.2", "^7"),
+        (DependencyKind::Development, "^5", "7.0.2", "^7"),
     ] {
         let mut dep = dependency("lib");
         dep.kind = kind;
@@ -251,7 +251,9 @@ fn rules_select_a_mise_tool_with_or_without_its_options() {
 
 #[test]
 fn equal_precedence_candidates_and_age_boundaries_are_order_independent() {
-    let cfg = config("benchmark-public");
+    let mut cfg = config("benchmark-public");
+    // Without the built-in rule that keeps npm ranges, each form is pinned.
+    cfg.rules.clear();
     let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     let now = chrono::DateTime::parse_from_rfc3339("2026-10-15T05:51:26Z")
         .unwrap()
@@ -548,9 +550,16 @@ fn exact_preserve_nightly_and_deprecated_yanked_filters() {
     dep.current = "^1.0.0".into();
     let eval = Evaluator::new(&config("preserve-ranges"), Default::default()).unwrap();
     let p = eval.propose(&dep, &catalog(&["1.2.0", "2.0.0"])).unwrap();
-    assert!(p.iter().any(|p| p.new_value.as_deref() == Some("^1.0.0")));
-    assert!(p.iter().any(|p| p.new_value.as_deref() == Some("^2.0.0")));
-    let eval = Evaluator::new(&config("renovate-migration"), Default::default()).unwrap();
+    // The release the range allows moves the lock, the other the range.
+    assert_eq!(
+        p.iter()
+            .map(|p| (p.update_type, p.new_value.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Update::Lockfile, None), (Update::Major, Some("^2.0.0"))]
+    );
+    let mut exact = config("renovate-migration");
+    exact.rules.clear();
+    let eval = Evaluator::new(&exact, Default::default()).unwrap();
     let p = eval.propose(&dep, &catalog(&["1.0.0"])).unwrap();
     assert_eq!(p[0].update_type, Update::Pin);
     assert_eq!(p[0].new_value.as_deref(), Some("1.0.0"));
@@ -1886,11 +1895,10 @@ fn rules_take_in_range_releases_as_lockfile_updates() {
     assert_eq!(proposed("lockfile"), [Update::Major]);
 }
 
-/// The schema's second built-in rule makes ecosystems with one version per
-/// package and a lockfile preserve their ranges; pins stay the default
-/// elsewhere.
+/// The schema's second built-in rule makes ecosystems whose lockfiles record
+/// the installed versions preserve their ranges.
 #[test]
-fn cargo_pyproject_bundler_and_composer_preserve_by_default_and_the_rest_pin() {
+fn managers_with_a_lockfile_preserve_by_default() {
     let eval = Evaluator::new(&config("defaults"), Default::default()).unwrap();
     for (manager, source, scheme, current, locked, newer, versions) in [
         (
@@ -1936,7 +1944,7 @@ fn cargo_pyproject_bundler_and_composer_preserve_by_default_and_the_rest_pin() {
             "^2.0.0",
             "2.0.0",
             "2.1.0",
-            "exact",
+            "preserve",
         ),
     ] {
         let mut dep = dependency("example");
@@ -2135,7 +2143,9 @@ fn bracketed_intervals_start_at_their_first_bound_and_widen() {
 
 #[test]
 fn floating_latest_skips_yanked_unnormalizable_and_unparsable_releases() {
-    let eval = Evaluator::new(&config("benchmark-public"), Default::default()).unwrap();
+    let mut cfg = config("benchmark-public");
+    cfg.rules.clear();
+    let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     let mut dep = dependency("lib");
     dep.kind = DependencyKind::Tool;
     dep.current = "latest".into();
@@ -3196,7 +3206,9 @@ fn a_lockfile_wait_leaves_catalog_freshness_alone() {
     )
     .unwrap();
     let eval = Evaluator::new(&config, Default::default()).unwrap();
-    let dep = dependency("crate-a");
+    // It decides nothing for a dependency no lock records either.
+    let mut dep = dependency("crate-a");
+    dep.resolved = None;
     assert_eq!(eval.lockfile_wait_hours([&dep]), Ok(Some(0)));
     assert_eq!(eval.catalog_wait_hours(&dep), Ok(24));
 }

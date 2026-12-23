@@ -65,19 +65,16 @@ Exact specifiers such as `==2.28` take the full target version.
 
 ### The default depends on the ecosystem
 
-The default is `exact` for most dependencies, and `preserve` for Cargo,
-pyproject (PEP 621 and Poetry), Bundler and Composer. A built-in rule in the
-schema sets it, with a note saying why: these ecosystems resolve one version
-per package, and a lockfile records it.
+The default is `preserve` for npm, Bun, Cargo, pyproject (PEP 621 and Poetry),
+Bundler and Composer, and `exact` for the rest. A built-in rule in the schema
+sets it, with a note saying why: a lockfile records the versions these
+ecosystems install.
 
 - A pin adds nothing over the lockfile. The lock already says exactly which
   version is installed.
 - A pin can clash with other requirements on the same package. A direct
   `=0.23.1` in Cargo fails to resolve when another crate in the tree needs
   `^0.23.2`, where a range lets the resolver pick one version for both.
-
-npm and Bun stay `exact`, so installs are reproducible without
-relying on a lockfile alone; see [Exact npm versions](/renovate/departures/#npm-range-edits).
 
 `engines.node` and Terraform's `required_version` declare the runtimes a
 project supports rather than the one it installs, so they default to
@@ -106,6 +103,7 @@ lock to the chosen version and nothing else:
 | `Cargo.lock` | `cargo update -p tokio@1.39.0 --precise 1.40.0` |
 | `uv.lock` | `uv lock --upgrade-package tokio==1.40.0` |
 | `Gemfile.lock` | Bundler cannot be told a version, so the requirement is pinned for one `bundle lock --update` and restored for a second `bundle lock` |
+| npm, pnpm, aube, Yarn and Bun locks | As for `Gemfile.lock`: the version is pinned in the manifest or catalog for one run of the lock's tool and restored for a second |
 | `composer.lock` | `composer update <package> --with <package>:1.40.0` |
 | `mise.lock` | The tool's entry is set to the new version, and `mise lock <tool>` fills in the rest |
 
@@ -116,10 +114,7 @@ and refuses to publish if it does not record the target. The version the
 update starts from is the locked one, not the range's floor.
 
 With no committed lockfile there is nothing to change, so a release inside the
-range is not an update. npm and Bun lockfiles have no such command: if you set
-`versions = "preserve"` for them, an in-range release is still left out, and
-only the [daily lockfile PR](/guide/lockfile-maintenance/)
-moves the lock.
+range is not an update.
 
 To go back to pins everywhere, add a rule after the built-in one:
 
@@ -127,7 +122,7 @@ To go back to pins everywhere, add a rule after the built-in one:
 rules {
   new Rule {
     note = "Pin everything."
-    select { managers { "cargo"; "pyproject"; "bundler"; "composer" } }
+    select { managers { "npm"; "bun"; "cargo"; "pyproject"; "bundler"; "composer" } }
     apply { versions = "exact" }
   }
 }
@@ -137,8 +132,7 @@ The built-in rules come first, so a rule of yours overrides them. Assigning a
 new Listing to `rules` drops them, and with them this default and the
 [reference data](/guide/configuration/#reference-data) fast track.
 
-Installed npm dependencies follow `versions`, so by default they are pinned
-exactly. Peer dependencies describe what consumers may use, so they are
+Installed npm dependencies follow `versions`. Peer dependencies describe what consumers may use, so they are
 treated differently: a range widens at a new major (`^5` becomes
 `^5 || ^7.0.0`), an exact peer bumps in place, and exact policy never pins a
 peer range.

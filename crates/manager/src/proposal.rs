@@ -357,6 +357,8 @@ mod tests {
             (Manager::Bundler, Source::Rubygems),
             (Manager::Composer, Source::Packagist),
             (Manager::Pyproject, Source::Pypi),
+            (Manager::Npm, Source::Npm),
+            (Manager::Bun, Source::Npm),
         ] {
             let declared = dep(manager, Production, source);
             let lock = declared.proposing().lock;
@@ -389,9 +391,12 @@ mod tests {
         for file in ["aube-lock.yaml", "pnpm-lock.yaml", "package.json"] {
             assert!(!locked(file).transitive_movable, "{file}");
         }
-        let mut direct = dep(Manager::Npm, Production, Source::Npm);
-        direct.file = "package-lock.json".into();
-        assert!(!direct.proposing().lock.movable);
+        for kind in [Peer, Toolchain, Tool] {
+            assert!(
+                !facts(Manager::Npm, kind, Source::Npm).lock.movable,
+                "{kind}"
+            );
+        }
         let module = dep(Manager::Go, Production, Source::Go);
         let go = module.proposing().lock;
         assert!(go.movable && go.reported(&module) && !go.keeps_ranges);
@@ -405,9 +410,13 @@ mod tests {
             assert!(declared.proposing().lock.reported(&declared), "{manager}");
             declared.resolved = None;
             assert!(!declared.proposing().lock.reported(&declared), "{manager}");
-            let lock = declared.proposing().lock;
-            assert!(!lock.keeps_ranges && !lock.movable, "{manager}");
         }
+        let provider = facts(
+            Manager::Terraform,
+            DependencyKind::Provider,
+            Source::Terraform,
+        );
+        assert!(!provider.lock.keeps_ranges && !provider.lock.movable);
     }
 
     /// A peer declaration and a runtime toolchain range read as ranges; a

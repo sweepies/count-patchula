@@ -223,7 +223,7 @@ fn yarn(text: &str) -> Packages {
     out
 }
 /// The package of a `name@range` descriptor.
-fn package_of(descriptor: &str) -> Option<&str> {
+pub(crate) fn package_of(descriptor: &str) -> Option<&str> {
     let descriptor = descriptor.trim().trim_matches('"');
     let (at, _) = descriptor.char_indices().skip(1).find(|(_, c)| *c == '@')?;
     Some(&descriptor[..at])

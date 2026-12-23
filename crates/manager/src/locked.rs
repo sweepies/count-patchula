@@ -246,12 +246,53 @@ fn under(url: &str, registry: &str) -> bool {
         && (base.is_empty() || path(url).starts_with(&format!("{base}/")))
 }
 
-/// What an `aube-lock.yaml` records: the version each importer's manifest
-/// dependency resolved to, and the registry packages under it.
-pub(crate) struct Aube {
+/// What the locks in pnpm's format record: the version each importer's
+/// manifest dependency resolved to, and the packages under it.
+#[derive(Default)]
+struct Aube {
     /// `(manifest, dependency name)` to the locked version.
-    pub(crate) direct: BTreeMap<(String, String), String>,
-    pub(crate) transitive: Vec<(String, String, String, Location)>,
+    direct: BTreeMap<(String, String), String>,
+    installed: Installed,
+    /// The registry packages of each `aube-lock.yaml`.
+    transitive: Vec<(String, String, String, Location)>,
+}
+
+/// Every version each package is locked at, by the lock's folder and the
+/// package.
+#[derive(Default)]
+struct Installed(BTreeMap<(String, String), std::collections::BTreeSet<String>>);
+
+impl Installed {
+    fn add(&mut self, dir: &str, package: &str, version: &str) {
+        self.0
+            .entry((dir.to_owned(), package.to_owned()))
+            .or_default()
+            .insert(version.to_owned());
+    }
+    /// The version an override holds its package at. No lock ties the two
+    /// together, so it is known only when the lock records the version the
+    /// override names, or a single one.
+    fn overriding(&self, dep: &Dependency) -> Option<String> {
+        let overrides = ["/overrides/", "/resolutions/"]
+            .iter()
+            .any(|field| dep.location.pointer.starts_with(field));
+        if !overrides {
+            return None;
+        }
+        let mut dir = crate::roles::directory(&dep.file);
+        loop {
+            if let Some(versions) = self.0.get(&(dir.to_owned(), dep.package.clone())) {
+                return versions
+                    .get(&dep.current)
+                    .or_else(|| versions.first().filter(|_| versions.len() == 1))
+                    .cloned();
+            }
+            if dir.is_empty() {
+                return None;
+            }
+            dir = crate::roles::directory(dir);
+        }
+    }
 }
 
 /// The version in an importer entry or a `packages` key, without peer
@@ -313,25 +354,29 @@ impl<'t> KeyStarts<'t> {
     }
 }
 
-/// Reads every `aube-lock.yaml` (pnpm's v9 format: `importers` for each
-/// manifest, `packages` for what they resolve to).
+/// Reads every `aube-lock.yaml` and `pnpm-lock.yaml` (pnpm's v9 format:
+/// `importers` for each manifest, `packages` for what they resolve to). Where
+/// a folder has both, `aube-lock.yaml` comes first and wins, as in aube.
 fn read(files: &Files) -> Result<Aube, String> {
-    let mut out = Aube {
-        direct: BTreeMap::new(),
-        transitive: Vec::new(),
-    };
-    for (path, text) in files
-        .iter()
-        .filter(|(p, _)| crate::roles::leaf(p) == "aube-lock.yaml")
-    {
+    let mut out = Aube::default();
+    for (path, text) in files.iter() {
+        let leaf = crate::roles::leaf(path);
+        let aube = leaf == crate::roles::AUBE_LOCK;
+        if !aube && leaf != crate::roles::PNPM_LOCK {
+            continue;
+        }
         // An unread lock is no lock at all, as with npm's.
         let Ok(text) = text.read() else {
             return Err(format!("{path}: the Count could not read this lockfile"));
         };
-        let lock: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(text).map_err(|e| format!("{path}: {e}"))?;
-        let lines = Lines::new(text);
-        let keys = KeyStarts::new(text);
+        // pnpm 11 can write a first document for its own configuration
+        // dependencies; the project's is the last.
+        let mut lock = serde_yaml_ng::Value::Null;
+        for document in serde_yaml_ng::Deserializer::from_str(text) {
+            lock =
+                serde_yaml_ng::Value::deserialize(document).map_err(|e| format!("{path}: {e}"))?;
+        }
+        let located = aube.then(|| (Lines::new(text), KeyStarts::new(text)));
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
         let join = |importer: &str| match (dir, importer) {
             ("", ".") => "package.json".to_owned(),
@@ -358,7 +403,8 @@ fn read(files: &Files) -> Result<Aube, String> {
                             && plain(version).starts_with(|c: char| c.is_ascii_digit())
                         {
                             out.direct
-                                .insert((join(importer), name.into()), plain(version).into());
+                                .entry((join(importer), name.into()))
+                                .or_insert_with(|| plain(version).into());
                         }
                     }
                 }
@@ -381,16 +427,20 @@ fn read(files: &Files) -> Result<Aube, String> {
                 else {
                     continue;
                 };
-                let Some(start) = keys.start(text, key) else {
+                if !registry {
+                    continue;
+                }
+                out.installed.add(dir, name, plain(version));
+                let Some((lines, keys)) = &located else {
                     continue;
                 };
-                if registry {
+                if let Some(start) = keys.start(text, key) {
                     out.transitive.push((
                         (*path).clone(),
                         name.into(),
                         plain(version).into(),
                         Location::new(
-                            &lines,
+                            lines,
                             start,
                             start + key.len(),
                             format!("/packages/{}", pointer_token(key)),
@@ -403,9 +453,10 @@ fn read(files: &Files) -> Result<Aube, String> {
     Ok(out)
 }
 
-/// Gives each manifest dependency the version an `aube-lock.yaml` beside it
-/// locked, unless another lockfile already did, and lists the registry
-/// packages the lock records that no manifest declares.
+/// Gives each manifest dependency the version an `aube-lock.yaml` or
+/// `pnpm-lock.yaml` beside it locked, unless another lockfile already did, and
+/// lists the registry packages an `aube-lock.yaml` records that no manifest
+/// declares.
 pub(crate) fn aube(
     files: &Files,
     dependencies: &mut [Dependency],
@@ -420,7 +471,8 @@ pub(crate) fn aube(
         dep.resolved = lock
             .direct
             .get(&(dep.file.clone(), dep.name.clone()))
-            .cloned();
+            .cloned()
+            .or_else(|| lock.installed.overriding(dep));
     }
     if !transitive {
         return Ok(Vec::new());
@@ -450,6 +502,107 @@ pub(crate) fn aube(
         crate::Via::read(lock, read_text(files, lock))
     });
     Ok(out)
+}
+
+/// Gives each manifest dependency the version the `yarn.lock` at or above it
+/// locked, unless another lockfile already did. Yarn records a version for
+/// each `name@range` its projects ask for, `name@npm:range` in Berry's format,
+/// rather than for each project.
+pub(crate) fn yarn(
+    files: &Files,
+    dependencies: &mut [Dependency],
+    manager: Manager,
+) -> Result<(), String> {
+    let mut asked = BTreeMap::<(String, String), String>::new();
+    let mut installed = Installed::default();
+    for (path, text) in files
+        .iter()
+        .filter(|(p, _)| crate::roles::leaf(p) == crate::roles::YARN_LOCK)
+    {
+        let Ok(text) = text.read() else {
+            return Err(format!("{path}: the Count could not read this lockfile"));
+        };
+        let dir = crate::roles::directory(path);
+        let mut names = Vec::new();
+        for line in text.lines() {
+            if let Some(version) = line.strip_prefix("  version") {
+                let version = version.trim_start_matches(':').trim().trim_matches('"');
+                for name in std::mem::take(&mut names) {
+                    if let Some(package) = crate::releases::package_of(name) {
+                        installed.add(dir, package, version);
+                    }
+                    asked.insert((dir.to_owned(), name.to_owned()), version.to_owned());
+                }
+            } else if !line.starts_with([' ', '#'])
+                && let Some(key) = line.strip_suffix(':')
+            {
+                // Berry quotes a whole key, Classic each name in it.
+                names = key
+                    .split(", ")
+                    .map(|name| name.trim_matches('"'))
+                    .filter(|name| !name.is_empty())
+                    .collect();
+            }
+        }
+    }
+    if asked.is_empty() {
+        return Ok(());
+    }
+    for dep in dependencies
+        .iter_mut()
+        .filter(|d| d.manager == manager && d.resolved.is_none())
+    {
+        let names = if dep.name == dep.package {
+            vec![
+                format!("{}@npm:{}", dep.name, dep.current),
+                format!("{}@{}", dep.name, dep.current),
+            ]
+        } else {
+            vec![format!("{}@npm:{}@{}", dep.name, dep.package, dep.current)]
+        };
+        let mut dir = crate::roles::directory(&dep.file);
+        dep.resolved = loop {
+            let found = names
+                .iter()
+                .find_map(|name| asked.get(&(dir.to_owned(), name.clone())));
+            if found.is_some() || dir.is_empty() {
+                break found.cloned();
+            }
+            dir = crate::roles::directory(dir);
+        }
+        .or_else(|| installed.overriding(dep));
+    }
+    Ok(())
+}
+
+/// Gives each shared entry, such as a pnpm catalog's, the version its
+/// references are locked at. Locks record the manifests that refer to an
+/// entry, never the file that declares it.
+pub(crate) fn shared(dependencies: &mut [Dependency], manager: Manager) {
+    let mut locked = BTreeMap::<(String, String), Option<String>>::new();
+    for dep in dependencies.iter().filter(|d| d.manager == manager) {
+        if let (EditForm::Inherited { file, pointer }, Some(resolved)) = (&dep.form, &dep.resolved)
+        {
+            locked
+                .entry((file.clone(), pointer.clone()))
+                .and_modify(|known| {
+                    // References at two versions leave the entry at neither.
+                    if known.as_ref() != Some(resolved) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(resolved.clone()));
+        }
+    }
+    for dep in dependencies.iter_mut().filter(|d| {
+        d.manager == manager
+            && d.resolved.is_none()
+            && !matches!(d.form, EditForm::Inherited { .. })
+    }) {
+        if let Some(Some(version)) = locked.get(&(dep.file.clone(), dep.location.pointer.clone())) {
+            dep.resolved = Some(version.clone());
+        }
+    }
 }
 
 #[cfg(test)]

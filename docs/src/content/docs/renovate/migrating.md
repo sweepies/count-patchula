@@ -10,7 +10,7 @@ Translate the options you need by hand using the table below.
 
 `config:recommended`, `:semanticCommits`, `:dependencyDashboard`, `:pinAllExceptPeerDependencies`,
 `helpers:pinGitHubActionDigests` and `docker:pinDigests` mostly describe what
-the Count does without being asked: exact pins (Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and one daily PR moves the lockfiles for releases a range already allows), digest pins for actions and
+the Count does without being asked: exact pins (npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and one daily PR moves the lockfiles for releases a range already allows), digest pins for actions and
 images, semantic commit prefixes, the dependency dashboard and one PR per
 update, except that a Pkl package
 [shares one](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies)
@@ -23,7 +23,7 @@ amends "PatchulaConfig.pkl"
 
 Read through the [defaults](/guide/configuration/#defaults) and keep what you
 actually rely on. [Departures](/renovate/departures/) lists the defaults that
-differ from Renovate's, such as the 24-hour release-age wait and exact npm pins.
+differ from Renovate's, such as the 24-hour release-age wait and digest pins.
 
 ## Option by option
 

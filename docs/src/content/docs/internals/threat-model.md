@@ -191,6 +191,10 @@ On top of that, each tool keeps the rule like this:
   it fails or not, and the run that follows sees the manifest as planned, so
   nothing the override did survives unless every dependent's range allows
   it. No name or version from the lock reaches npm's command line.
+  A direct dependency that moves inside its range gets the same two runs from
+  whichever Node tool keeps the lock, its own declaration rewritten to the
+  exact version for the first. The refusal judges the files again before the
+  second.
 - **Yarn Berry**: the Count's pinned release, every `.yarnrc.yml` up to the
   repository root replaced for the run by a copy without `yarnPath`,
   `plugins` or `networkSettings`, and `enableScripts` off. Yarn packs git and

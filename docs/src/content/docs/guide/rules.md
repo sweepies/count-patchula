@@ -61,7 +61,7 @@ rule for `patch` updates does not match a patch that only moves a lockfile.
 | Field | Effect |
 |---|---|
 | `active` | `false` stops updates for the selected dependencies |
-| `versions` | `exact` pins, `preserve` keeps and shifts ranges (and moves the lockfile alone for releases inside them), `widen` extends ranges to include the new version; the default is `exact`, with a built-in `preserve` rule for Cargo, pyproject, Bundler and Composer |
+| `versions` | `exact` pins, `preserve` keeps and shifts ranges (and moves the lockfile alone for releases inside them), `widen` extends ranges to include the new version; the default is `exact`, with a built-in `preserve` rule for npm, Bun, Cargo, pyproject, Bundler and Composer |
 | `channel` | `stable`, or `lts` for the line the source's catalog marks `lts` |
 | `digest` | `false` opts out of digest pinning |
 | `merge` | allow [auto-merge](/guide/auto-merge/) |
