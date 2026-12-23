@@ -26,6 +26,17 @@ env:
   # Install exactly what mise.lock records, never update it: a build fetches
   # only the tools it uses, so a download host for another tool cannot stall it.
   MISE_LOCKED: "1"
+  # Build with the runner's Clang and the Rust toolchain's own LLD instead of
+  # Zig. mbx caches their links, which it cannot do through mise-tasks/cc, and
+  # they link faster. Zig compiles C with checks that only its own linker has
+  # the runtime for, so the C compiler changes with the linker. Releases use Zig.
+  CC: clang
+  AR: ar
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+  MBX_LINKER: rust-lld
+  # Cached test binaries fill the repository's 10 GB of cache, so leave out line
+  # tables. A panic still names its line; a backtrace names only functions.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   # ci:plan maps the changed paths to the jobs and crates they can affect,
@@ -107,7 +118,7 @@ jobs:
       # includes the release bot's version bump, whose Cargo.toml and
       # Cargo.lock changes would otherwise start Clippy. nu runs the
       # lockfile tools' lock check (`test:tools --lock --check`).
-      MISE_ENABLE_TOOLS: ${{ needs.changes.outputs.rust_lint == 'true' && 'rust,mr-boxington,zig,hk,pkl,nu,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint' || 'hk,pkl,nu,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint' }}
+      MISE_ENABLE_TOOLS: ${{ needs.changes.outputs.rust_lint == 'true' && 'rust,mr-boxington,hk,pkl,nu,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint' || 'hk,pkl,nu,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint' }}
       HK_SKIP_STEPS: ${{ needs.changes.outputs.rust_lint != 'true' && 'clippy,cargo-fmt' || '' }}
       FROM_REF: ${{ needs.changes.outputs.from_ref }}
     steps:
@@ -151,7 +162,7 @@ jobs:
           isolate-objects-cache: true
           # All target consumers finish before the post step; keep only portable objects.
           clean-target-before-export: true
-          cache-generation: v5-lint-objects
+          cache-generation: v6-lint-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - if: needs.changes.outputs.lint_all == 'true'
@@ -195,7 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      MISE_ENABLE_TOOLS: rust,mr-boxington,zig
+      MISE_ENABLE_TOOLS: rust,mr-boxington
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -222,7 +233,7 @@ jobs:
           github-cache-mode: objects
           isolate-objects-cache: true
           clean-target-before-export: true
-          cache-generation: v5-build-objects
+          cache-generation: v6-build-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       # The corpus lookup runs this binary instead of building its own. Artifacts
@@ -256,7 +267,9 @@ jobs:
         shard: ${{ fromJSON(needs.changes.outputs.test_shards) }}
     env:
       PATCHULA_RECORD: "0"
-      MISE_ENABLE_TOOLS: rust,mr-boxington,zig
+      MISE_ENABLE_TOOLS: rust,mr-boxington
+      # Incremental state would more than double each shard's cache.
+      MBX_SHARED_INCREMENTAL: "0"
       PACKAGES: ${{ matrix.shard.packages }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -285,7 +298,7 @@ jobs:
           github-cache-mode: objects
           isolate-objects-cache: true
           clean-target-before-export: true
-          cache-generation: v5-test-${{ matrix.shard.shard }}-objects
+          cache-generation: v6-test-${{ matrix.shard.shard }}-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - run: mise run test:unit --packages "$PACKAGES"
@@ -301,7 +314,7 @@ jobs:
       # The Rust tools, nu, which runs `test:tools`, and pkl, which the real
       # Pkl test drives; none of the lint tools. The task installs the
       # lockfile engines itself.
-      MISE_DISABLE_TOOLS: tak,usage,hk,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint
+      MISE_DISABLE_TOOLS: zig,tak,usage,hk,github:jdx/arbitre,betterleaks,typos,zizmor,forgejo:wvhulle/nu-lint,cargo:nu-lint
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -328,7 +341,7 @@ jobs:
           github-cache-mode: objects
           isolate-objects-cache: true
           clean-target-before-export: true
-          cache-generation: v5-tools-objects
+          cache-generation: v6-tools-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - run: mise run test:tools

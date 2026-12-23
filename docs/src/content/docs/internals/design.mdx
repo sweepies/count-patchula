@@ -94,5 +94,8 @@ selects just the owning crate. Unknown paths select the full suite.
 `mise run ci:rebalance` refreshes the timings for up to three unit-test
 shards. Scheduled runs check the whole workspace.
 
+CI builds with the runner's Clang and the Rust toolchain's LLD, whose links mbx
+can cache. Release builds and local builds use Zig.
+
 The published site follows `main`. Changes on other branches produce a
 Cloudflare preview under a branch-specific alias. See `.github/workflows/docs.yml`.

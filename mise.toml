@@ -35,8 +35,9 @@ MBX_DISPLAY = "plain"
 # Clippy, tests and builds share one target instead of duplicating a check lane.
 MBX_TARGET_LANES = "0"
 # Zig compiles and links native code on Linux; macOS keeps Apple's toolchain.
-CC = "{% if os() == 'linux' %}{{config_root}}/mise-tasks/cc{% else %}cc{% endif %}"
-AR = "{% if os() == 'linux' %}{{config_root}}/mise-tasks/ar{% else %}ar{% endif %}"
+# A CC or AR that is already set wins: ci.yml sets both.
+CC = "{% if env.CC is defined %}{{env.CC}}{% elif os() == 'linux' %}{{config_root}}/mise-tasks/cc{% else %}cc{% endif %}"
+AR = "{% if env.AR is defined %}{{env.AR}}{% elif os() == 'linux' %}{{config_root}}/mise-tasks/ar{% else %}ar{% endif %}"
 
 # Tasks short enough to write inline live in tasks.toml; longer ones are nu
 # file tasks in mise-tasks/.
