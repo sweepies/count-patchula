@@ -1162,6 +1162,7 @@ async fn real_cargo_maintenance_holds_inside_the_jobs_wait() {
     let mut snapshot = sparse_snapshot(&files);
     let mut config = config();
     config.defaults.wait_hours = 336;
+    let config = refreshing(&config);
     let deps = [cargo_dependency("Cargo.toml")];
     let mut p = maintenance(
         &repo(),

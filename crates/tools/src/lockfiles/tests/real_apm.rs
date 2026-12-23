@@ -148,7 +148,8 @@ fn refresh_at(commit: &str, config: &Config, snapshot: &Snapshot) -> Plan {
         commit: Some(commit.to_owned()),
         ..repo()
     };
-    let planning = patchula_update::Planning::new(config, &[], snapshot).unwrap();
+    let config = refreshing(config);
+    let planning = patchula_update::Planning::new(&config, &[], snapshot).unwrap();
     maintenance(
         &repository,
         &planning,
