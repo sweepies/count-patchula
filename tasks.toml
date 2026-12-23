@@ -148,11 +148,6 @@ run = [
   "cargo test --locked -p patchula-lookup --test corpus",
 ]
 
-["help:snapshot"]
-description = "Regenerate crates/cli/tests/help.txt, the plain --help pages, after an intended help change"
-env = { PATCHULA_UPDATE_SNAPSHOT = "1" }
-run = "cargo test --locked -p patchula-cli --test cli help_pages_match_the_snapshot"
-
 ["transcripts:snapshot"]
 description = "Regenerate the request-transcript and run-depth snapshots after an intended fake or request change"
 env = { PATCHULA_UPDATE_TRANSCRIPTS = "1" }

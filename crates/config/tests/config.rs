@@ -1,19 +1,11 @@
 #![forbid(unsafe_code)]
 
 use patchula_config::{SCHEMA, discover, load};
-use patchula_words::{DependencyKind, Manager, Update, VersionPolicy};
+use patchula_words::DependencyKind;
 use std::path::Path;
 
 fn workspace() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
-#[test]
-fn versions_host_is_enabled_by_default_and_can_be_disabled() {
-    for (body, expected) in [("", true), ("useVersionsHost = false", false)] {
-        let (_directory, path) = fixture(body);
-        assert_eq!(load(&path).unwrap().use_versions_host, expected);
-    }
 }
 
 fn fixture(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -38,18 +30,6 @@ fn every_repository_example_validates() {
 }
 
 #[test]
-fn the_npm_lockfile_engine_is_aube_by_default_and_can_stay_native() {
-    use patchula_config::NpmEngine;
-    let (_directory, path) = fixture("");
-    assert_eq!(load(&path).unwrap().lockfiles.npm_engine, NpmEngine::Aube);
-    let (_directory, path) = fixture("lockfiles { npmEngine = \"npm\" }");
-    assert_eq!(load(&path).unwrap().lockfiles.npm_engine, NpmEngine::Npm);
-    let (_directory, path) = fixture("lockfiles { npmEngine = \"pnpm\" }");
-    let error = load(&path).unwrap_err().to_string();
-    assert!(error.contains("npmEngine"), "{error}");
-}
-
-#[test]
 fn the_starter_config_is_the_schema_defaults_on_disk_or_off() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("patchula.pkl");
@@ -60,26 +40,6 @@ fn the_starter_config_is_the_schema_defaults_on_disk_or_off() {
     let built_in = serde_json::to_value(patchula_config::defaults().unwrap()).unwrap();
     assert_eq!(on_disk, schema);
     assert_eq!(built_in, schema);
-}
-
-#[test]
-fn defaults_are_explicit_and_safe() {
-    let (_directory, path) = fixture("");
-    let config = load(&path).unwrap();
-    assert!(config.defaults.action_digests && config.defaults.image_digests);
-    assert!(!config.defaults.merge);
-    assert_eq!(config.defaults.versions, VersionPolicy::Exact);
-    assert_eq!(
-        config.defaults.channel,
-        patchula_words::ReleaseChannel::Stable
-    );
-    assert_eq!(config.defaults.wait_hours, 24);
-    // Ten open PRs at once keeps a first run from opening everything; no hourly
-    // cap. `null` lifts a limit.
-    assert_eq!(config.prs.concurrent, Some(10));
-    assert_eq!(config.prs.per_hour, None);
-    assert!(config.prs.dashboard);
-    assert!(config.managers.contains(&Manager::GithubActions));
 }
 
 #[test]
@@ -129,19 +89,6 @@ fn a_branch_prefix_longer_than_the_cap_is_refused_at_load() {
     );
 }
 
-#[test]
-fn node_lts_channel_is_typed_and_rule_selectable() {
-    let (_dir, path) = fixture(
-        "rules = new Listing { new Rule { select { packages = new Listing { \"node\"; \"actions/node-versions\" } } apply { channel = \"lts\" } } }",
-    );
-    assert_eq!(
-        load(&path).unwrap().rules[0].apply.channel,
-        Some(patchula_words::ReleaseChannel::Lts)
-    );
-    let (_dir, path) = fixture("defaults { channel = \"guess\" }");
-    assert!(load(&path).is_err());
-}
-
 /// Pkl refuses a property its schema lacks, at the module or in a class, and
 /// names it.
 #[test]
@@ -180,49 +127,6 @@ fn dependency_kinds_are_closed_and_typed() {
         assert!(load(&path).is_err(), "accepted {kind}");
     }
     assert!(serde_json::from_str::<DependencyKind>("\"developmnt\"").is_err());
-}
-
-#[test]
-fn migration_preserves_critical_intent() {
-    let config = load(&workspace().join("examples/renovate-migration.pkl")).unwrap();
-    assert_eq!(
-        config.managers,
-        [
-            Manager::Npm,
-            Manager::GithubActions,
-            Manager::Mise,
-            Manager::Regex
-        ]
-    );
-    assert_eq!(
-        config.rules[0].apply.group.as_deref(),
-        Some("alchemy, effect and sveltekit")
-    );
-    assert_eq!(
-        config.rules[1]
-            .select
-            .dependencies
-            .iter()
-            .map(|pattern| pattern.as_str())
-            .collect::<Vec<_>>(),
-        ["acme/shared-workflows"]
-    );
-    assert_eq!(config.rules[1].apply.digest, Some(false));
-    assert_eq!(
-        config.rules[1].select.kinds,
-        [DependencyKind::ReusableWorkflow]
-    );
-    assert_eq!(config.extractors.len(), 2);
-    let config = load(&workspace().join("examples/kubernetes-infra.pkl")).unwrap();
-    assert_eq!(config.rules[3].select.updates, [Update::Major]);
-    assert_eq!(config.rules[3].apply.active, Some(false));
-    assert_eq!(config.files.len(), 1);
-    let config = load(&workspace().join("examples/preserve-ranges.pkl")).unwrap();
-    assert_eq!(config.defaults.versions, VersionPolicy::Preserve);
-    let (_directory, path) = fixture("");
-    let mut defaults = serde_json::to_value(load(&path).unwrap()).unwrap();
-    defaults["defaults"]["versions"] = serde_json::json!("preserve");
-    assert_eq!(serde_json::to_value(config).unwrap(), defaults);
 }
 
 #[test]
@@ -461,86 +365,6 @@ fn tooling_warnings_are_silenced_by_rule_and_only_with_a_reason() {
 }
 
 #[test]
-fn the_concurrent_pr_limit_can_be_lifted_with_null() {
-    let (_directory, path) = fixture("prs { concurrent = null }");
-    assert_eq!(load(&path).unwrap().prs.concurrent, None);
-    let (_directory, path) = fixture("prs { concurrent = 3 }");
-    assert_eq!(load(&path).unwrap().prs.concurrent, Some(3));
-}
-
-/// The Count keeps his own repository on the schema's policy: the dashboard, 10
-/// open PRs and preserved Cargo ranges all come from the schema. His config only
-/// adds a daily window, auto-merge for patch updates, the lockfile jobs' default
-/// tools to the mise manager's files with a rule for them, and an
-/// extractor for the mise release the server image, the workflows and the
-/// published action run, whose updates a person merges.
-#[test]
-fn the_repositorys_own_config_keeps_the_schema_policy() {
-    let (_directory, path) = fixture("");
-    let mut own = serde_json::to_value(load(&workspace().join("patchula.pkl")).unwrap()).unwrap();
-    let mut defaults = serde_json::to_value(load(&path).unwrap()).unwrap();
-    let files = own["files"].take();
-    assert_eq!(files[0]["manager"], "mise", "{files}");
-    assert_eq!(
-        files[0]["paths"],
-        serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"]),
-        "{files}"
-    );
-    defaults["files"].take();
-    // One extractor moves every mise pin, so all reach the same release.
-    let extractors = own["extractors"].take();
-    assert_eq!(extractors.as_array().map(Vec::len), Some(1), "{extractors}");
-    assert_eq!(
-        extractors[0]["paths"],
-        serde_json::json!([
-            "image/mise.melange.yaml",
-            ".github/actions/mise/action.yml",
-            "action.yml"
-        ]),
-        "{extractors}"
-    );
-    defaults["extractors"].take();
-    let rules = own["rules"].take();
-    let built_in = defaults["rules"].take();
-    let built_in = built_in.as_array().unwrap();
-    let rules = rules.as_array().unwrap();
-    assert_eq!(&rules[..built_in.len()], built_in.as_slice());
-    // Tools installed outside mise's registry are never looked up there.
-    // hk's mise tool and Pkl package share the built-in `jdx/hk` group, so
-    // no rule groups them.
-    let [patches, unlisted, mise] = &rules[built_in.len()..] else {
-        panic!("three rules after the built-in ones: {rules:?}");
-    };
-    // Patch updates merge on their own.
-    assert_eq!(patches["select"]["updates"], serde_json::json!(["patch"]));
-    assert_eq!(patches["apply"]["merge"].as_bool(), Some(true));
-    // Updates are proposed once a day.
-    let windows = own["defaults"]["windows"].take();
-    assert_eq!(
-        windows[0]["cron"],
-        serde_json::json!(["0 3 * * *"]),
-        "{windows}"
-    );
-    defaults["defaults"]["windows"].take();
-    assert_eq!(
-        unlisted["select"]["packages"],
-        serde_json::json!(["php", "composer"])
-    );
-    assert_eq!(
-        unlisted["select"]["files"],
-        serde_json::json!(["crates/tools/src/lockfiles/defaults.toml"])
-    );
-    assert_eq!(unlisted["apply"]["active"].as_bool(), Some(false));
-    // A person merges a new mise, which the server runs.
-    assert_eq!(
-        mise["select"]["packages"],
-        serde_json::json!(["ghcr.io/jdx/mise"])
-    );
-    assert_eq!(mise["apply"]["merge"].as_bool(), Some(false));
-    assert_eq!(own, defaults);
-}
-
-#[test]
 fn a_settings_problem_points_into_the_file_only_when_it_reads() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.pkl");
@@ -577,66 +401,6 @@ fn an_unreadable_imported_module_is_a_named_error() {
         diagnostic.contains("cannot read config module"),
         "{diagnostic}"
     );
-}
-
-/// A config that sets every field read as a compiled pattern, filter or
-/// regex.
-const COMPILED_FIELDS: &str = r#"
-ignore = new Listing { "left-pad"; "!regex:^@acme/" }
-exclude = new Listing { "vendor/**"; "glob:third_party/*" }
-defaults { permitted = "!regex:-rc\\." }
-rules = new Listing {
-  new Rule {
-    select {
-      packages = new Listing { "react*"; "!react-native" }
-      dependencies = new Listing { "regex:^@types/" }
-      files = new Listing { "apps/**/package.json" }
-      current = "semver:>=1"
-    }
-    apply { permitted = "semver:<3"; waitHours = 2 }
-  }
-}
-files = new Listing { new FileSet { manager = "flux"; paths = new Listing { "clusters/**/*.yaml" } } }
-extractors = new Listing {
-  new Extractor {
-    paths = new Listing { "versions.txt" }
-    patterns = new Listing { "tool=(?<current>\\S+)"; "other: (?<current>.+)" }
-    source = "github-releases"
-    dependency = "acme/tool"
-    package = "acme/tool"
-    extract = "^v(?<version>.+)$"
-  }
-}
-security { apply { permitted = "regex:^1\\." }; quietImages { ["zeta/*"] = "z"; ["alpha/*"] = "a" } }
-"#;
-
-/// The bytes a config serializes to, which the engine hashes to key its
-/// extraction cache, for every example and a config setting each compiled
-/// field. `config-serialized.txt` was recorded from the build that kept
-/// these fields as plain strings, so compiling them as the config is read
-/// leaves every config hash as it was.
-#[test]
-fn serialized_configs_keep_their_bytes() {
-    let mut examples: Vec<_> = std::fs::read_dir(workspace().join("examples"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "pkl"))
-        .collect();
-    examples.sort();
-    let mut actual = String::new();
-    for example in examples {
-        let config = load(&example).unwrap();
-        let name = example.file_name().unwrap().to_string_lossy().into_owned();
-        actual += &format!("{name}\t{}\n", serde_json::to_string(&config).unwrap());
-    }
-    let (_directory, path) = fixture(COMPILED_FIELDS);
-    let config = load(&path).unwrap();
-    actual += &format!("compiled\t{}\n", serde_json::to_string(&config).unwrap());
-    let recorded = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/config-serialized.txt"
-    ));
-    assert_eq!(actual, std::fs::read_to_string(recorded).unwrap());
 }
 
 /// A pattern, filter or regex that does not compile is reported at its

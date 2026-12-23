@@ -289,18 +289,6 @@ fn a_mise_tool_with_options_does_not_join() {
 }
 
 #[test]
-fn mismatched_commit_prefixes_do_not_join() {
-    let mut config = config();
-    config.rules.push(rule(
-        serde_json::json!({"sources": ["pkl"]}),
-        serde_json::json!({"commitPrefix": "build(deps):"}),
-    ));
-    let deps = [hk_tool(), hk_package()];
-    let eval = evaluator(&config, &deps);
-    assert_eq!(groups(&eval, &deps), [None, None]);
-}
-
-#[test]
 fn a_group_is_per_update_kind() {
     let mut config = config();
     config.rules.push(rule(

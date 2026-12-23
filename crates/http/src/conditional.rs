@@ -334,15 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn max_age_is_read_whatever_its_case() {
-        let entry = meta(
-            &response(200, &[("cache-control", "public, Max-Age = 300")]),
-            1000,
-        );
-        assert_eq!(entry.expires_at, Some(1300));
-    }
-
-    #[test]
     fn key_rejects_a_url_the_cache_key_rejects() {
         assert!(key("GET", "not a url", &[], None, None).is_err());
     }

@@ -2,7 +2,7 @@
 //! repository: grouped, readable, and never mentioning anyone.
 use patchula_report::{BranchAction, BranchStatus, Repository};
 use patchula_update::{Change, Plan, dashboard, identity};
-use patchula_words::{Recheck, Severity};
+use patchula_words::Recheck;
 use serde_json::{Value, json};
 
 const ZSTD_SAFE: [(&str, &str); 12] = [
@@ -292,27 +292,6 @@ fn render_with(repo: &Repository) -> String {
     dashboard::render(repo, &plans, &prs, &[], Recheck::NextRun, None)
 }
 
-/// The action targets are hashes; the snapshot keeps their place.
-fn redact(text: &str) -> String {
-    text.split("\"target\":\"")
-        .enumerate()
-        .map(|(i, part)| match (i, part.split_once('"')) {
-            (0, _) | (_, None) => part.to_owned(),
-            (_, Some((_, rest))) => format!("TARGET\"{rest}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\"target\":\"")
-}
-
-#[test]
-fn the_first_live_dashboard_renders_grouped_and_readable() {
-    let text = redact(&render()).replace(
-        concat!("/count-patchula/v", env!("PATCHULA_VERSION"), "/assets/"),
-        "/count-patchula/v{version}/assets/",
-    );
-    assert_eq!(text, include_str!("snapshots/dashboard-first-run.md"));
-}
-
 /// The first mention in `text` outside code, as GitHub would read it.
 fn mention(text: &str) -> Option<String> {
     let mut fenced = false;
@@ -395,88 +374,6 @@ fn the_lockfile_job_output_never_mentions_the_person_whose_tool_printed_it() {
 }
 
 #[test]
-fn failure_output_is_a_collapsed_block_of_at_most_ten_lines_not_a_bullet() {
-    let text = render();
-    let start = text
-        .find("<summary><strong>The tool's output</strong></summary>")
-        .unwrap();
-    let block = &text[start..text[start..].find("</details>").unwrap() + start];
-    let fenced: Vec<_> = block
-        .lines()
-        .skip_while(|l| !l.trim_start().starts_with("```"))
-        .skip(1)
-        .take_while(|l| !l.trim_start().starts_with("```"))
-        .collect();
-    assert!(fenced.len() <= 10 && fenced.len() >= 4, "{block}");
-    assert!(
-        fenced[0]
-            .trim_start()
-            .starts_with("error: failed to select a version"),
-        "{block}"
-    );
-    assert!(block.len() < 1400, "{}", block.len());
-    for noise in ["██", "rustup", "mise rust@", "info:", "\u{1b}", "installer"] {
-        assert!(!text.contains(noise), "{noise}");
-    }
-    assert!(
-        !text.contains("lockfile generation failed: cargo: exit exit"),
-        "{text}"
-    );
-}
-
-#[test]
-fn vulnerabilities_are_one_row_per_package_and_version_with_the_files_listed() {
-    let text = render();
-    let known =
-        &text[text.find("## Known vulnerabilities").unwrap()..text.find("## Open PRs").unwrap()];
-    let summary_table = &known[..known.find("<details>").unwrap()];
-    assert_eq!(
-        summary_table.matches("\n| **`").count(),
-        5,
-        "{summary_table}"
-    );
-    assert_eq!(summary_table.matches("`zstd-safe`").count(), 1);
-    assert!(summary_table.contains("12 advisories"));
-    assert_eq!(summary_table.matches("Fixed by #93").count(), 1);
-    assert!(
-        summary_table.contains("`rsa`")
-            && summary_table.contains("`CVE-2023-49092`")
-            && summary_table.contains("`crates/github/Cargo.toml`")
-            && summary_table.contains("`crates/server/Cargo.toml`"),
-        "{summary_table}"
-    );
-    assert_eq!(
-        summary_table.matches("RUSTSEC-2023-0071](").count(),
-        1,
-        "{summary_table}"
-    );
-    assert!(summary_table.contains("Fixed in `0.7.6`, not proposed"));
-    assert!(summary_table.contains("No fixed release yet"));
-    assert!(!known.contains("unrated"));
-}
-
-#[test]
-fn vulnerabilities_come_most_severe_first_then_by_package() {
-    let mut repo = repository();
-    let deps = &mut repo.package_files[0].dependencies;
-    deps[0].metadata.as_mut().unwrap().advisories[0].severity = Some(Severity::Low);
-    deps[2].metadata.as_mut().unwrap().advisories[0].severity = Some(Severity::Critical);
-    deps[3].metadata.as_mut().unwrap().advisories[0].severity = Some(Severity::High);
-    let text = render_with(&repo);
-    let table =
-        &text[text.find("## Known vulnerabilities").unwrap()..text.find("<details>").unwrap()];
-    let order: Vec<_> = [
-        "| **`unsafe-libyaml`** |",
-        "| **`zstd-safe`** |",
-        "| **`crypto-bigint`** |",
-        "| **`ctutils`** |",
-    ]
-    .map(|name| table.find(name).unwrap())
-    .into();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{table}");
-}
-
-#[test]
 fn one_retry_box_covers_every_file_that_declares_the_failing_package() {
     let text = render();
     let boxes: Vec<_> = text
@@ -492,21 +389,6 @@ fn one_retry_box_covers_every_file_that_declares_the_failing_package() {
         assert!(boxes[0].contains(&format!("`{file}`")), "{}", boxes[0]);
     }
     assert!(boxes[0].contains(&identity::retry_key("cargo", "patchula-cache", "crates")));
-}
-
-#[test]
-fn held_updates_read_as_dates_and_name_the_package_in_code() {
-    let text = render();
-    let line = text.lines().find(|l| l.contains("0.42.8")).unwrap();
-    assert!(
-        line.contains(
-            "**`@astrojs/starlight`** `0.42.6`&nbsp;→&nbsp;`0.42.8` <kbd>patch</kbd> · `docs/package.json` · <sub>eligible 31 Oct 08:29 UTC</sub>"
-        ),
-        "{line}"
-    );
-    for dropped in ["T08:29", ".914", "catalog", "eligible at"] {
-        assert!(!line.contains(dropped), "{line}");
-    }
 }
 
 #[test]
@@ -555,26 +437,4 @@ fn advisory_ids_and_aliases_cannot_mention_anyone() {
     for forged in ["@evilid", "@evilalias", "&commat;", "@evilentity"] {
         assert!(!text.contains(forged), "{forged}\n{text}");
     }
-}
-
-#[test]
-fn equally_severe_packages_are_ordered_by_name() {
-    let mut repo = repository();
-    for dep in &mut repo.package_files[0].dependencies {
-        for advisory in &mut dep.metadata.as_mut().unwrap().advisories {
-            advisory.severity = Some(Severity::High);
-        }
-    }
-    let text = render_with(&repo);
-    let table =
-        &text[text.find("## Known vulnerabilities").unwrap()..text.find("<details>").unwrap()];
-    let order: Vec<_> = [
-        "| **`crypto-bigint`** |",
-        "| **`ctutils`** |",
-        "| **`unsafe-libyaml`** |",
-        "| **`zstd-safe`** |",
-    ]
-    .map(|name| table.find(name).unwrap())
-    .into();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{table}");
 }

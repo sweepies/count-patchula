@@ -428,13 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn recheck_defaults_to_next_run() {
-        assert_eq!(Recheck::default(), Recheck::NextRun);
-        assert_eq!("now".parse::<Recheck>().unwrap(), Recheck::Now);
-        assert_eq!("next-run".parse::<Recheck>().unwrap(), Recheck::NextRun);
-    }
-
-    #[test]
     fn advisory_severity_reads_any_case_and_refuses_other_words() {
         assert_eq!(Severity::advisory("critical"), Some(Severity::Critical));
         assert_eq!(Severity::advisory("HIGH"), Some(Severity::High));

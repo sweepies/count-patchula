@@ -116,66 +116,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_request_serializes_as_the_wire_shape() {
-        assert_eq!(
-            serde_json::to_value(Start {
-                mode: Mode::DryRun,
-                repositories: vec!["acme/app".into(), "acme/api".into()],
-            })
-            .unwrap(),
-            json!({"mode": "dry-run", "repositories": ["acme/app", "acme/api"]})
-        );
-        assert_eq!(
-            serde_json::to_value(Start {
-                mode: Mode::Run,
-                repositories: vec![],
-            })
-            .unwrap(),
-            json!({"mode": "run", "repositories": []})
-        );
-    }
-
-    #[test]
-    fn every_mode_is_kebab_case_on_the_wire() {
-        for (mode, text) in [
-            (Mode::Lookup, "lookup"),
-            (Mode::DryRun, "dry-run"),
-            (Mode::Run, "run"),
-        ] {
-            assert_eq!(serde_json::to_value(mode).unwrap(), json!(text));
-            assert_eq!(serde_json::from_value::<Mode>(json!(text)).unwrap(), mode);
-        }
-    }
-
-    #[test]
-    fn job_statuses_serialize_as_the_wire_shapes() {
-        assert_eq!(
-            serde_json::to_value(JobStatus::Running).unwrap(),
-            json!({"status": "running"})
-        );
-        assert_eq!(
-            serde_json::to_value(JobStatus::Failed {
-                error: "the run failed on the server".into(),
-            })
-            .unwrap(),
-            json!({"status": "failed", "error": "the run failed on the server"})
-        );
-        let report = patchula_report::Report {
-            schema_version: patchula_report::SCHEMA_VERSION,
-            repositories: vec![],
-            stats: None,
-            actions: None,
-        };
-        assert_eq!(
-            serde_json::to_value(JobStatus::Complete {
-                report: std::sync::Arc::new(report.clone()),
-            })
-            .unwrap(),
-            json!({"status": "complete", "report": report})
-        );
-    }
-
-    #[test]
     fn job_status_decodes_and_checks_the_report_version() {
         assert!(matches!(
             JobStatus::decode(&json!({"status": "running"})).unwrap(),

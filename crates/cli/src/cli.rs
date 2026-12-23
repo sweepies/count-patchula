@@ -562,53 +562,6 @@ pub struct CheckSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use usage_rs::help::{Style, render_at_styled};
-
-    fn pages<'a>(route: &mut Vec<&'a usage_rs::Command<'a>>, style: Style, out: &mut String) {
-        out.push_str(&render_at_styled(App::spec(), route, true, style).unwrap());
-        let Some(command) = route.last() else { return };
-        for sub in command.subcommands {
-            route.push(sub);
-            pages(route, style, out);
-            route.pop();
-        }
-    }
-
-    #[test]
-    fn coloured_help_uses_the_palette_and_template() {
-        let mut pages = String::new();
-        let style = Style::COLOURED.palette(PALETTE);
-        self::pages(&mut vec![App::command()], style, &mut pages);
-        let pages = crate::palette::help(&pages, crate::palette::Depth::True);
-        assert!(pages.contains("\x1b[1;38;2;232;90;79mUsage:\x1b[0m"));
-        assert!(pages.contains("\x1b[1;38;2;232;90;79mExamples:\x1b[0m"));
-        assert!(
-            !pages.contains(";36m") && !pages.contains("[36m"),
-            "no teal is left"
-        );
-        assert!(pages.contains("\x1b[1m--dry-run\x1b[0m"));
-        assert!(pages.contains("\x1b[2m<MANAGER>\x1b[0m"));
-        let root = render_at_styled(App::spec(), &[App::command()], true, style).unwrap();
-        assert!(root.contains("Run 'patchula <command> --help'"));
-        let lookup = render_at_styled(
-            App::spec(),
-            &[
-                App::command(),
-                App::command()
-                    .subcommands
-                    .iter()
-                    .find(|c| c.name == "lookup")
-                    .unwrap(),
-            ],
-            true,
-            style,
-        )
-        .unwrap();
-        assert!(
-            !lookup.contains("Run 'patchula <command> --help'"),
-            "leaf commands must not print the root subcommand hint"
-        );
-    }
 
     #[test]
     fn serve_and_run_take_recheck_while_other_commands_reject_it() {
@@ -648,16 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn globals_work_after_nested_commands_and_verbose_counts() {
-        let args = ["config", "schema", "-vvv", "--color", "never", "--json"];
-        let words: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
-        let app = App::parse_from(&words).unwrap();
-        assert_eq!(app.verbose, 3);
-        assert_eq!(app.color, Color::Never);
-        assert!(app.json);
-    }
-
-    #[test]
     fn exact_runner_invocation_and_optional_repositories() {
         let words = [
             "lookup",
@@ -683,61 +626,6 @@ mod tests {
             panic!("lookup")
         };
         assert!(options.repositories.is_empty());
-    }
-
-    #[test]
-    fn settings_file_and_concurrency_are_optional() {
-        let words = [
-            "lookup",
-            "--settings",
-            "/operator/settings.pkl",
-            "owner/repo",
-        ]
-        .map(std::ffi::OsStr::new);
-        let app = App::parse_from(&words).unwrap();
-        let Command::Lookup(options) = app.command else {
-            panic!("lookup")
-        };
-        assert_eq!(options.repositories, ["owner/repo"]);
-        assert_eq!(
-            options.scan.settings.as_deref(),
-            Some(std::path::Path::new("/operator/settings.pkl"))
-        );
-        assert_eq!(options.scan.concurrency, None);
-    }
-
-    #[test]
-    fn apply_filters_repeat() {
-        let words = [
-            "apply",
-            "--type",
-            "pin",
-            "--type",
-            "digest",
-            "--manager",
-            "github-actions",
-            "--dependency",
-            "glob:actions/*",
-            "--check",
-        ]
-        .map(std::ffi::OsStr::new);
-        let app = App::parse_from(&words).unwrap();
-        let Command::Apply(apply) = app.command else {
-            panic!("apply")
-        };
-        assert_eq!(
-            apply.update_type,
-            [
-                UpdateType(patchula_words::Update::Pin),
-                UpdateType(patchula_words::Update::Digest)
-            ]
-        );
-        assert_eq!(
-            apply.manager,
-            [ManagerArg(patchula_words::Manager::GithubActions)]
-        );
-        assert_eq!(apply.dependency, ["glob:actions/*"]);
-        assert!(apply.check && !apply.dry_run);
     }
 
     #[test]

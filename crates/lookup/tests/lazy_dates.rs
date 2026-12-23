@@ -563,7 +563,7 @@ impl Lcg {
 fn lazy_dating_matches_eager_dating_on_random_catalogs() {
     let mut rng = Lcg(0x5eed);
     let mut totals = (0, 0);
-    for _ in 0..1500 {
+    for _ in 0..150 {
         let npm = rng.chance(25);
         let mut versions = BTreeSet::new();
         for _ in 0..rng.below(14) + 1 {

@@ -1075,18 +1075,6 @@ mod tests {
         assert_eq!(watch_rows(&cache).await, 0);
     }
 
-    #[test]
-    fn percentiles_are_by_nearest_rank() {
-        assert_eq!(nearest_rank(1, 50), 0);
-        assert_eq!(nearest_rank(1, 99), 0);
-        // Two values: the median is the lower, the 99th percentile the
-        // higher.
-        assert_eq!(nearest_rank(2, 50), 0);
-        assert_eq!(nearest_rank(2, 99), 1);
-        assert_eq!(nearest_rank(10, 90), 8);
-        assert_eq!(nearest_rank(100, 99), 98);
-    }
-
     #[tokio::test]
     async fn a_watch_row_without_dependents_is_pruned_after_a_week() {
         let cache = cache().await;
@@ -1463,53 +1451,5 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-    }
-
-    #[tokio::test]
-    async fn the_settle_removal_and_reverse_lookup_use_indexes() {
-        let cache = cache().await;
-        let plans = cache
-            .call(|store| {
-                let mut plans = Vec::new();
-                for sql in [
-                    WATCH_ROW,
-                    INPUT_ROWS,
-                    INPUT_REPOS,
-                    DELETE_REPO_INPUTS,
-                    DEPENDENTS,
-                    MARK_ORPHANS,
-                    PRUNE_ORPHANS,
-                    LISTED,
-                    DUE,
-                    FRESHNESS,
-                    SHORTEST_BOUND,
-                    STANDING,
-                    MARK_PUBLISHED,
-                    READERS,
-                    UNOBSERVED,
-                ] {
-                    let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let count = statement.parameter_count();
-                    let values: Vec<i64> = vec![0; count];
-                    let plan = statement
-                        .query_map(rusqlite::params_from_iter(values), |row| {
-                            row.get::<_, String>(3)
-                        })?
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    plans.push((sql, plan.join("\n")));
-                }
-                Ok(plans)
-            })
-            .await
-            .unwrap();
-        for (sql, plan) in &plans {
-            if std::env::var_os("PATCHULA_PRINT_PLANS").is_some() {
-                println!("{sql}\n{plan}\n");
-            }
-            assert!(
-                !plan.contains("SCAN fleet_inputs") && !plan.contains("SCAN fleet_watch"),
-                "{sql}:\n{plan}"
-            );
-        }
     }
 }

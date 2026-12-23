@@ -7,7 +7,7 @@
 #USAGE flag "--green-parent" help="With --check, also require CI to have passed on the parent as a push to main. Needs GH_TOKEN with actions: read, and GITHUB_REPOSITORY"
 
 # The version lives in Cargo.toml's workspace.package alone: the docs fill it in
-# when they build and the help snapshot holds a placeholder. So a release
+# when they build. So a release
 # changes Cargo.toml and Cargo.lock, which lets CI skip a release PR's Rust jobs:
 # when a commit changes nothing but the version, the CI run that passed on its
 # parent holds for it.

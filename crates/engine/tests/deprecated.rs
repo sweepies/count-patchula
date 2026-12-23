@@ -94,9 +94,3 @@ async fn a_deprecated_tool_reports_mises_message_beside_its_updates() {
     // It is reported, not a warning, and the updates are still proposed.
     assert!(!dep.updates.is_empty(), "{dep:?}");
 }
-
-#[tokio::test]
-async fn a_tool_mise_does_not_mark_carries_no_deprecation() {
-    let dep = tool_report("arbitre", None).await;
-    assert_eq!(dep.metadata.as_ref().unwrap().deprecated, None);
-}

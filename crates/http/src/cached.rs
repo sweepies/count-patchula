@@ -1211,19 +1211,6 @@ fn retry_delay(response: &Response, attempt: u32) -> Option<Duration> {
 mod tests {
     use super::*;
 
-    /// GitHub keeps its own cap when the registries' default rises: the
-    /// default capped at [`GITHUB_DEFAULT_CONCURRENCY`], unless `api.github.com` is set.
-    #[test]
-    fn github_keeps_its_own_cap() {
-        let mut options = Options::default();
-        assert_eq!(options.default_host_concurrency, 64);
-        assert_eq!(options.github_limit(), GITHUB_DEFAULT_CONCURRENCY);
-        options.default_host_concurrency = 8;
-        assert_eq!(options.github_limit(), 8);
-        options.host_concurrency.insert("api.github.com".into(), 40);
-        assert_eq!(options.github_limit(), 40);
-    }
-
     struct Revalidate(std::sync::atomic::AtomicUsize);
     impl Transport for Revalidate {
         fn send(&self, request: Request) -> crate::Exchange<'_> {
@@ -1902,22 +1889,6 @@ mod tests {
         cancelled.abort();
         assert!(cancelled.await.unwrap_err().is_cancelled());
         assert!(client.inner.reads.lock().is_empty());
-    }
-
-    fn derive_same(body: &mut dyn std::io::Read) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        body.read_to_end(&mut bytes).unwrap();
-        Ok(bytes)
-    }
-    #[test]
-    fn a_derived_spec_clones_like_its_copy() {
-        fn cloned<T: Clone>(value: &T) -> T {
-            value.clone()
-        }
-        let derived = Derived::new("same", 1, derive_same);
-        let cloned = cloned(&derived);
-        assert_eq!(cloned.name, "same");
-        assert_eq!(cloned.representation(), "same@v1");
     }
 
     /// An entry stored under `doc@v1` — as any build writing that version

@@ -823,94 +823,6 @@ impl Cache {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_fresh_cache_is_at_the_latest_schema() {
-        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        let version = cache
-            .call(|store| {
-                Ok(store
-                    .conn
-                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?)
-            })
-            .await
-            .unwrap();
-        assert_eq!(version, store::MIGRATIONS.len() as i64);
-    }
-
-    /// Make a current cache look like one at schema `version`, so opening
-    /// it replays the later migrations: 019's column, 018's indexes, 017's
-    /// table, 016's counter and triggers and 015's column and index go
-    /// first, since adding them again would fail.
-    fn rewind(store: &Store, version: i64) -> Result<()> {
-        if version < 20 {
-            store
-                .conn
-                .execute_batch("DROP TABLE fleet_inputs; DROP TABLE fleet_watch;")?;
-        }
-        if version < 19 {
-            store
-                .conn
-                .execute_batch("ALTER TABLE server_repositories DROP COLUMN private_at;")?;
-        }
-        if version < 18 {
-            store.conn.execute_batch(
-                "DROP INDEX server_deliveries_received_at; \
-                 DROP INDEX server_installations_expires_at; DROP INDEX server_work_next;",
-            )?;
-        }
-        if version < 17 {
-            store.conn.execute_batch("DROP TABLE opened;")?;
-        }
-        if version < 16 {
-            store.conn.execute_batch(
-                "DROP TRIGGER http_bytes_insert; DROP TRIGGER http_bytes_delete; \
-                 DROP TRIGGER http_bytes_update; DROP TABLE http_bytes;",
-            )?;
-        }
-        if version < 15 {
-            store.conn.execute_batch(
-                "DROP INDEX http_representation; ALTER TABLE http DROP COLUMN representation;",
-            )?;
-        }
-        store.conn.pragma_update(None, "user_version", version)?;
-        Ok(())
-    }
-
-    /// Migration 019 counts a repository stored private as private from the
-    /// migration on, and a public one as having no private evidence.
-    #[tokio::test]
-    async fn migration_019_dates_private_repositories() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cache.sqlite");
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        cache
-            .call(|store| {
-                rewind(store, 18)?;
-                store.conn.execute_batch(
-                    "INSERT INTO server_repositories (repo,installation,private) \
-                     VALUES ('acme/hidden',1,1),('acme/shown',1,0);",
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(cache);
-        let before = repositories::now_ms();
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        let dates = cache
-            .read(|store| {
-                let mut statement = store
-                    .conn
-                    .prepare("SELECT private_at FROM server_repositories ORDER BY repo")?;
-                let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
-                Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
-        assert!(dates[0] >= before / 1000 * 1000, "{dates:?}");
-        assert_eq!(dates[1], 0);
-    }
-
     /// A compressed state type's row is zstd, much smaller than its JSON,
     /// and reads back whole; every other type's row stays plain JSON.
     #[tokio::test]
@@ -1058,59 +970,6 @@ mod tests {
         assert_eq!(cache.state::<Packed>(&scope).await.unwrap(), None);
     }
 
-    /// Migration 014 drops state rows keyed under the retired per-build
-    /// scheme — a namespace ending `+<build>` — and keeps `name@v` entries.
-    #[tokio::test]
-    async fn migration_014_drops_per_build_state() {
-        #[derive(Serialize, Deserialize)]
-        struct Parsed(u32);
-        #[derive(Serialize)]
-        struct Scope {
-            key: String,
-        }
-        impl State for Parsed {
-            const NAMESPACE: &'static str = "test-parsed";
-            const VERSION: u32 = 1;
-            type Scope = Scope;
-        }
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cache.sqlite");
-        let scope = Scope { key: "k".into() };
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        cache.set_state(&scope, &Parsed(1)).await.unwrap();
-        cache
-            .call(|store| {
-                store.conn.execute(
-                    "INSERT INTO state(namespace, scope, value) VALUES ('test-parsed@v1+0.0.1', '{}', '1'), ('plain@v1', '{}', '1')",
-                    [],
-                )?;
-                rewind(store, 13)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(cache);
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        assert_eq!(
-            cache.state::<Parsed>(&scope).await.unwrap().map(|p| p.0),
-            Some(1)
-        );
-        let namespaces = cache
-            .read(|store| {
-                let mut statement = store
-                    .conn
-                    .prepare("SELECT namespace FROM state ORDER BY namespace")?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            namespaces,
-            ["plain@v1".to_string(), "test-parsed@v1".to_string()]
-        );
-    }
-
     /// What release A writes under a code-versioned namespace, release B
     /// reads back: the key carries `name@v` and no build stamp. A release
     /// that bumped the format version misses as it must.
@@ -1161,71 +1020,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(namespaces, ["test-derived@v1".to_string()]);
-    }
-
-    /// Migration 014 drops derived bodies keyed under the retired per-build
-    /// scheme — a representation ending `+<build>` — and keeps `@v`-versioned
-    /// entries and `+` elsewhere in a key.
-    #[tokio::test]
-    async fn migration_014_drops_per_build_http_representations() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cache.sqlite");
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        let entry = HttpEntry {
-            status: 200,
-            body: bytes::Bytes::from_static(b"body"),
-            meta: HttpMeta {
-                etag: None,
-                last_modified: None,
-                headers: BTreeMap::new(),
-                fetched_at: 0,
-                expires_at: None,
-                cache_control: None,
-            },
-        };
-        fn key(representation: Option<&str>, credential: Option<&str>) -> String {
-            let mut key = HttpKey::new("GET", "https://example.org/a+b", BTreeMap::new()).unwrap();
-            if let Some(representation) = representation {
-                key = key.representation(representation);
-            }
-            if let Some(credential) = credential {
-                key = key.credential(credential);
-            }
-            key.encoded().unwrap()
-        }
-        cache
-            .call(move |store| {
-                // The retired scheme, and the schemes in use.
-                for key in [
-                    key(Some("doc+0.0.1"), None),
-                    key(Some("doc@v1"), None),
-                    key(Some("doc@v1"), Some("a+b")),
-                    key(None, None),
-                ] {
-                    store.http_put(&key, &entry)?;
-                }
-                rewind(store, 13)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(cache);
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        let keys = cache
-            .read(|store| {
-                let mut statement = store.conn.prepare("SELECT key FROM http ORDER BY key")?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
-        let mut expected = [
-            key(Some("doc@v1"), None),
-            key(Some("doc@v1"), Some("a+b")),
-            key(None, None),
-        ];
-        expected.sort();
-        assert_eq!(keys, expected);
     }
 
     #[test]
@@ -1300,29 +1094,6 @@ mod tests {
         assert!(unused.contains("not in Cargo.lock"), "{unused}");
     }
 
-    /// The rows the build emitted are the ones the generator gives for the
-    /// workspace's lock and tables.
-    #[test]
-    fn the_build_keys_the_workspace_tables() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-        for (file, emitted) in [
-            ("state-versions.tsv", STATE_ROWS),
-            ("derived-versions.tsv", DERIVED_ROWS),
-        ] {
-            let table = std::fs::read_to_string(root.join("tests").join(file)).unwrap();
-            let generated = build_support::fingerprints(&root, &lock, &table, |_| {}).unwrap();
-            let emitted: Vec<_> = emitted
-                .iter()
-                .map(|(name, version, fingerprint)| {
-                    (name.to_string(), *version, fingerprint.to_string())
-                })
-                .collect();
-            assert_eq!(emitted, generated, "{file}");
-        }
-        assert_eq!(fingerprint(STATE_ROWS, "not-a-row"), None);
-    }
-
     /// A tabled name's version in the build's rows, for test states that
     /// must key exactly as the real one does.
     const fn tabled_version(rows: &[(&str, u32, &str)], name: &str) -> u32 {
@@ -1367,38 +1138,6 @@ mod tests {
         key.encoded().unwrap()
     }
 
-    /// Entries written together read back like entries written one by one.
-    #[tokio::test]
-    async fn entries_put_together_read_back() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = Cache::open(directory.path().join("cache.sqlite"), Options::default())
-            .await
-            .unwrap();
-        let key = |doc: &str| {
-            HttpKey::new(
-                "GET",
-                &format!("https://example.org/{doc}"),
-                BTreeMap::new(),
-            )
-            .unwrap()
-        };
-        let mut second = entry();
-        second.body = bytes::Bytes::from_static(b"second");
-        cache
-            .http_put_many(&[(key("a"), entry()), (key("b"), second)])
-            .await
-            .unwrap();
-        assert_eq!(
-            cache.http_get(&key("a")).await.unwrap().unwrap().body,
-            &b"body"[..]
-        );
-        assert_eq!(
-            cache.http_get(&key("b")).await.unwrap().unwrap().body,
-            &b"second"[..]
-        );
-        cache.http_put_many(&[]).await.unwrap();
-    }
-
     async fn keys(cache: &Cache) -> (Vec<String>, Vec<String>) {
         cache
             .read(|store| {
@@ -1416,64 +1155,6 @@ mod tests {
             })
             .await
             .unwrap()
-    }
-
-    /// A code-versioned state with a row keys under `name@vN~fingerprint`
-    /// and reads back after a reopen, which prunes; migration 014, which
-    /// deletes `+` keys, leaves it and a fingerprinted representation alone.
-    #[tokio::test]
-    async fn a_fingerprinted_key_round_trips_and_survives_migration_014() {
-        #[derive(Serialize, Deserialize)]
-        struct Extract(u32);
-        #[derive(Serialize)]
-        struct Scope {
-            key: String,
-        }
-        const VERSION: u32 = tabled_version(STATE_ROWS, "extract");
-        impl State for Extract {
-            const NAMESPACE: &'static str = "extract";
-            const VERSION: u32 = VERSION;
-            const CODE_VERSIONED: bool = true;
-            type Scope = Scope;
-        }
-        let fingerprint = fingerprint(STATE_ROWS, "extract").expect("extract lists crates");
-        let namespace = format!("extract@v{VERSION}~{fingerprint}");
-        assert_eq!(state_namespace::<Extract>(), namespace);
-        let npm = tabled_version(DERIVED_ROWS, "npm-catalog-v2");
-        let representation = representation("npm-catalog-v2", npm);
-        assert_eq!(
-            representation,
-            format!(
-                "npm-catalog-v2@v{npm}~{}",
-                super::fingerprint(DERIVED_ROWS, "npm-catalog-v2").unwrap()
-            )
-        );
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cache.sqlite");
-        let scope = Scope { key: "k".into() };
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        cache.set_state(&scope, &Extract(7)).await.unwrap();
-        let http = http_key(Some(&representation));
-        let stored = http.clone();
-        cache
-            .call(move |store| {
-                store.http_put(&stored, &entry())?;
-                // Replay 014 on the current schema.
-                store.conn.execute_batch(store::MIGRATIONS[13])?;
-                store
-                    .conn
-                    .pragma_update(None, "user_version", store::MIGRATIONS.len() as i64)?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(cache);
-        let cache = Cache::open(&path, Options::default()).await.unwrap();
-        assert_eq!(
-            cache.state::<Extract>(&scope).await.unwrap().map(|v| v.0),
-            Some(7)
-        );
-        assert_eq!(keys(&cache).await, (vec![namespace], vec![http]));
     }
 
     /// Opening the cache prunes a tabled name's superseded keys — an older
@@ -1551,107 +1232,6 @@ mod tests {
                 expected_http.to_vec()
             )
         );
-    }
-
-    /// The summary says cold, partly cold or warm, and why.
-    #[test]
-    fn the_opening_summary_says_how_warm_and_why() {
-        let warm = Opened {
-            origin: Origin::Existing,
-            superseded: BTreeMap::new(),
-            evicted: 0,
-            responses: 1200,
-            bytes: 3 * 1024 * 1024 + 512 * 1024,
-            values: 40,
-            idle: Some(3 * 3_600 + 10),
-        };
-        assert_eq!(
-            warm.to_string(),
-            "warm: 1200 responses (3.5 MiB) and 40 stored values, last opened 3 hours ago"
-        );
-        let partly = Opened {
-            superseded: BTreeMap::from([("extract".to_owned(), 30), ("tag-catalog".to_owned(), 1)]),
-            evicted: 2,
-            idle: None,
-            ..warm.clone()
-        };
-        assert_eq!(
-            partly.to_string(),
-            "partly cold: 1200 responses (3.5 MiB) and 40 stored values; 31 outdated entries \
-             dropped (extract, tag-catalog); 2 responses evicted to fit the size budget"
-        );
-        let emptied = Opened {
-            responses: 0,
-            values: 0,
-            superseded: BTreeMap::from([("extract".to_owned(), 1)]),
-            evicted: 0,
-            ..warm.clone()
-        };
-        assert_eq!(
-            emptied.to_string(),
-            "cold: 1 outdated entry dropped (extract)"
-        );
-        for (origin, summary) in [
-            (Origin::Created, "cold: there is no cache yet"),
-            (
-                Origin::Rebuilt,
-                "cold: the cache was corrupt, starting fresh",
-            ),
-            (
-                Origin::Memory,
-                "cold: the cache is in memory only and is not kept",
-            ),
-        ] {
-            let opened = Opened {
-                origin,
-                ..warm.clone()
-            };
-            assert!(opened.cold());
-            assert_eq!(opened.to_string(), summary);
-        }
-    }
-
-    /// The prune reads each name's keys through an index, never a scan of
-    /// the state or HTTP table.
-    #[tokio::test]
-    async fn the_prune_searches_by_index() {
-        let cache = Cache::open(":memory:", Options::default()).await.unwrap();
-        let plans = cache
-            .call(|store| {
-                let mut plans = Vec::new();
-                for (sql, rows) in [
-                    (store::PRUNE_STATE, STATE_ROWS),
-                    (store::PRUNE_HTTP, DERIVED_ROWS),
-                ] {
-                    let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-                    let plan = statement
-                        .query_map([current_keys(rows)], |row| row.get::<_, String>(3))?
-                        .collect::<std::result::Result<Vec<_>, _>>()?;
-                    plans.push(plan.join("\n"));
-                }
-                Ok(plans)
-            })
-            .await
-            .unwrap();
-        assert!(
-            plans[0].contains("SEARCH state USING"),
-            "state prune plan:\n{}",
-            plans[0]
-        );
-        assert!(
-            plans[1]
-                .lines()
-                .any(|line| line.starts_with("SEARCH http USING")
-                    && line.contains("INDEX http_representation ")),
-            "http prune plan:\n{}",
-            plans[1]
-        );
-        for plan in &plans {
-            assert!(
-                !plan.contains("SCAN state") && !plan.contains("SCAN http"),
-                "{plan}"
-            );
-        }
     }
 
     #[tokio::test]

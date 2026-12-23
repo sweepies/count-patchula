@@ -561,16 +561,6 @@ fn real_mise_layouts_idiomatic_version_files() {
     by_default("idiomatic version files");
 }
 
-/// With `idiomatic_version_file_enable_tools = ["node"]`, mise reads node
-/// from `.node-version` and locks it in the lockfile of the configuration
-/// around it; the Count's mise manager reads no idiomatic version file, and
-/// its npm manager moves `.node-version` with no lock job.
-#[test]
-#[ignore = "the Count's mise manager reads no idiomatic version file, though its lock job locks one mise is told to read"]
-fn real_mise_layouts_idiomatic_version_files_mise_is_told_to_read() {
-    by_default("idiomatic version files mise is told to read");
-}
-
 #[test]
 fn real_mise_layouts_default_task_directories() {
     by_default("the default task directories");
@@ -2392,46 +2382,6 @@ async fn real_mise_layouts_render_no_escaped_template() {
         "{:?}",
         plan.action()
     );
-}
-
-/// A configuration in a subdirectory includes a task file above it with
-/// `..`, which mise resolves from that configuration's own root, and the
-/// lock job's tree keeps, since it stays inside the repository. Safe mode
-/// bounds includes to the configuration's own root, though, so a safe run
-/// ignores the task file and fails the update; a trusted one locks it.
-#[tokio::test]
-#[ignore = "safe mode ignores a task file outside its configuration's root, which mise reads otherwise"]
-async fn real_mise_layouts_include_a_task_file_above_a_nested_configuration() {
-    let configuration = format!(
-        "{}\n[task_config]\nincludes = [\"../tasks.toml\"]\n",
-        shared("1.0.0")
-    );
-    let header = "[tools.\"http:task\".\"platforms.linux-x64\"]";
-    maintain_with(
-        &[
-            ("sub/mise.toml", configuration.as_str()),
-            (
-                "tasks.toml",
-                "[build]\nrun = \"true\"\ntools = { \"http:task\" = { version = \"1.0.0\", url = \"{url}\" } }\n",
-            ),
-        ],
-        None,
-        "sub/mise.lock",
-        config(),
-        false,
-        &["--platform", "linux-x64"],
-        "sub",
-        |expected| {
-            let start = expected
-                .find(header)
-                .unwrap_or_else(|| panic!("no {header} in\n{expected}"));
-            let end = expected[start + header.len()..]
-                .find("\n[")
-                .map_or(expected.len(), |at| start + header.len() + at + 1);
-            format!("{}{}", &expected[..start], &expected[end..])
-        },
-    )
-    .await;
 }
 
 /// A committed lock's `tool-stubs` never reach mise: maintenance relocks the

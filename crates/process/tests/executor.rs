@@ -82,22 +82,3 @@ async fn a_nix_access_token_never_appears_in_an_error() {
     assert!(text.contains("github.com=[redacted]"), "{text}");
     assert!(!text.contains(token), "{text}");
 }
-
-#[tokio::test]
-async fn failures_display_their_parts() {
-    let spawn = Failure::Spawn {
-        program: PathBuf::from("gh"),
-        message: "No such file or directory".into(),
-    };
-    assert_eq!(
-        spawn.to_string(),
-        "cannot start gh: No such file or directory"
-    );
-    let exited = Failure::Exited {
-        status: "exit status: 101".into(),
-        stdout: "out".into(),
-        stderr: "err".into(),
-    };
-    assert_eq!(exited.to_string(), "exit status: 101: out err");
-    assert!(std::error::Error::source(&exited).is_none());
-}

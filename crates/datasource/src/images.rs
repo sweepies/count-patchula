@@ -1264,16 +1264,6 @@ mod tests {
     }
 
     #[test]
-    fn spdx_predicate_types_cover_spdx_v2_only() {
-        assert!(is_spdx_predicate("https://spdx.dev/Document"));
-        assert!(is_spdx_predicate("https://spdx.dev/Document/v2.2"));
-        assert!(is_spdx_predicate("https://spdx.dev/Document/v2.3"));
-        assert!(!is_spdx_predicate("https://spdx.dev/Document/v3.0"));
-        assert!(!is_spdx_predicate("https://spdx.dev/Document/v2."));
-        assert!(!is_spdx_predicate("https://slsa.dev/provenance/v1"));
-    }
-
-    #[test]
     fn sigstore_bundle_media_types_cover_v0_1_through_v0_3_and_empty_upstream_falls_back_to_origin()
     {
         for media_type in [

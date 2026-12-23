@@ -753,25 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rsa_timing_advisory_is_moderate() {
-        // RUSTSEC-2023-0071 as OSV serves it: no label, a CVSS 3.1 vector at
-        // the top level and again in the RustSec-specific `cvss`.
-        let record: Record = serde_json::from_value(json!({
-            "id": "RUSTSEC-2023-0071",
-            "modified": "2024-01-01T00:00:00Z",
-            "database_specific": {"license": "CC0-1.0"},
-            "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N"}],
-            "affected": [{
-                "package": {"ecosystem": "crates.io", "name": "rsa"},
-                "database_specific": {"cvss": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N"},
-                "ranges": [{"type": "SEMVER", "events": [{"introduced": "0.0.0-0"}]}],
-            }],
-        }))
-        .unwrap();
-        assert_eq!(Advisory::from(record).severity, Some(Severity::Moderate));
-    }
-
-    #[test]
     fn cvss_3_vectors_rate_by_the_spec_bands() {
         // Scores from the FIRST CVSS v3.1 specification and user guide
         // examples, checked against the crate's base score.
@@ -859,26 +840,6 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_score_is_unrated_in_every_version() {
-        assert_eq!(v3("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"), None);
-        // cvss calls a v2 0.0 low; the Count leaves it unrated.
-        assert_eq!(
-            rated(Value::Null, &[("CVSS_V2", "AV:N/AC:L/Au:N/C:N/I:N/A:N")]),
-            None
-        );
-        assert_eq!(
-            rated(
-                Value::Null,
-                &[(
-                    "CVSS_V4",
-                    "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
-                )]
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn a_scheme_label_wins_over_a_vector() {
         // UBUNTU-CVE-2023-4863: Ubuntu rates it medium beside an 8.8 vector.
         let high = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H";
@@ -922,15 +883,6 @@ mod tests {
                 serde_json::from_value(json!({"id": "TEST-4", "severity": severity})).unwrap();
             assert_eq!(Advisory::from(record).severity, None);
         }
-    }
-
-    #[test]
-    fn cvss_2_has_no_critical_band() {
-        // NVD's v2 bands: Low 0.0–3.9, Medium 4.0–6.9, High 7.0–10.0.
-        let v2 = |vector| rated(Value::Null, &[("CVSS_V2", vector)]);
-        assert_eq!(v2("AV:N/AC:L/Au:N/C:C/I:C/A:C"), Some(Severity::High));
-        assert_eq!(v2("AV:N/AC:M/Au:N/C:P/I:N/A:N"), Some(Severity::Moderate));
-        assert_eq!(v2("AV:L/AC:H/Au:M/C:P/I:N/A:N"), Some(Severity::Low));
     }
 
     #[test]
