@@ -1654,12 +1654,20 @@ async fn create(
     locks: &[(Manager, &str)],
     executor: Arc<Fixture>,
 ) -> (Plan, Vec<String>) {
+    create_with(files, locks, executor, "").await
+}
+async fn create_with(
+    files: &BTreeMap<String, String>,
+    locks: &[(Manager, &str)],
+    executor: Arc<Fixture>,
+    settings: &str,
+) -> (Plan, Vec<String>) {
     let mut snapshot = snapshot(files);
     snapshot.lockable = locks
         .iter()
         .map(|(manager, path)| (*manager, (*path).to_owned()))
         .collect();
-    let config = config();
+    let config = config_with(settings);
     let planning = patchula_update::Planning::new(&config, &[], &snapshot).unwrap();
     let mut p = creation(
         &repo(),

@@ -4,6 +4,7 @@ use jsonc_parser::{
     ast::{Object, Value},
     common::Ranged,
 };
+use std::collections::BTreeSet;
 
 pub(crate) fn ast(text: &str, jsonc: bool) -> Result<Value<'_>, String> {
     crate::jsonc_ast(text, jsonc)
@@ -662,6 +663,132 @@ impl Catalogs {
         }
     }
 }
+/// A `package.json`'s package manager, from `packageManager` or
+/// `devEngines.packageManager`: its name and version.
+fn package_manager(text: &str) -> Option<(String, String)> {
+    let manifest: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(field) = manifest["packageManager"].as_str() {
+        let (name, version) = field.split_once('@')?;
+        return Some((name.to_owned(), version.to_owned()));
+    }
+    let engine = &manifest["devEngines"]["packageManager"];
+    Some((
+        engine["name"].as_str()?.to_owned(),
+        engine["version"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+/// The lockfile the package manager `name` keeps, or `None` for one whose
+/// lockfile the Count does not write: pnpm before 9 reads an older format.
+fn lockfile_of(name: &str, version: &str) -> Option<&'static str> {
+    let major = version
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok());
+    match name {
+        "npm" => Some(roles::PACKAGE_LOCK),
+        "pnpm" => major
+            .is_none_or(|major| major >= 9)
+            .then_some(roles::PNPM_LOCK),
+        "yarn" => Some(roles::YARN_LOCK),
+        "bun" => Some(roles::BUN_LOCK),
+        "aube" => Some(roles::AUBE_LOCK),
+        _ => None,
+    }
+}
+/// Whether a setting beside the project in `dir` or above it keeps its tool
+/// from writing the lockfile `lock`.
+fn locks_off(files: &Files, dir: &str, lock: &str) -> bool {
+    let read = |dir: &str, leaf: &str| files.get(&join(dir, leaf)).and_then(|t| t.read().ok());
+    let mut up = Some(dir);
+    while let Some(dir) = up {
+        up = parent(dir);
+        let off = match lock {
+            roles::PACKAGE_LOCK | roles::PNPM_LOCK | roles::AUBE_LOCK => {
+                read(dir, roles::NPMRC).is_some_and(|text| {
+                    text.lines()
+                        .filter_map(|line| line.split_once('='))
+                        .any(|(key, value)| {
+                            matches!(key.trim(), "package-lock" | "lockfile")
+                                && value.trim() == "false"
+                        })
+                }) || read(dir, roles::PNPM_WORKSPACE)
+                    .and_then(|text| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).ok())
+                    .is_some_and(|doc| doc.get("lockfile") == Some(&false.into()))
+            }
+            roles::BUN_LOCK => read(dir, roles::BUNFIG)
+                .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+                .and_then(|doc| doc.get("install")?.get("lockfile")?.get("save")?.as_bool())
+                .is_some_and(|save| !save),
+            _ => false,
+        };
+        if off {
+            return true;
+        }
+    }
+    false
+}
+/// The lockfile of the project whose `package.json` at `path` declares
+/// dependencies: at its workspace's root, in the format of the package
+/// manager the root names, has settings of, or the repository's other
+/// lockfiles are of. npm, which Node ships, when nothing says.
+fn lockfile(files: &Files, catalogs: &Catalogs, path: &str) -> Option<(Manager, String)> {
+    let dir = parent(path).unwrap_or_default();
+    let pnpm = workspace_root(&catalogs.pnpm, dir, false)?;
+    let (root, lock) = if catalogs.pnpm.contains_key(pnpm) {
+        let manifest = files.get(&join(pnpm, roles::PACKAGE_JSON));
+        let named = manifest
+            .and_then(|text| text.read().ok())
+            .and_then(package_manager);
+        let lock = match named {
+            Some((name, version)) => lockfile_of(&name, &version)?,
+            None => roles::PNPM_LOCK,
+        };
+        (pnpm, lock)
+    } else {
+        let root = workspace_root(&catalogs.workspaces, dir, true)?;
+        // As Corepack looks for it: in the nearest manifest above too.
+        let mut up = Some(root);
+        let mut named = None;
+        while let Some(dir) = up.filter(|_| named.is_none()) {
+            if let Some(text) = files.get(&join(dir, roles::PACKAGE_JSON)) {
+                named = package_manager(text.read().ok()?);
+            }
+            up = parent(dir);
+        }
+        let lock = if let Some((name, version)) = named {
+            lockfile_of(&name, &version)?
+        } else if files.contains_key(&join(root, roles::YARNRC)) {
+            roles::YARN_LOCK
+        } else if files.contains_key(&join(root, roles::BUNFIG)) {
+            roles::BUN_LOCK
+        } else {
+            let known = [
+                roles::PACKAGE_LOCK,
+                roles::PNPM_LOCK,
+                roles::YARN_LOCK,
+                roles::BUN_LOCK,
+                roles::AUBE_LOCK,
+            ];
+            let used: BTreeSet<_> = files
+                .keys()
+                .filter_map(|path| known.into_iter().find(|lock| *lock == roles::leaf(path)))
+                .collect();
+            match used.into_iter().collect::<Vec<_>>().as_slice() {
+                [] => roles::PACKAGE_LOCK,
+                [lock] => lock,
+                _ => return None,
+            }
+        };
+        (root, lock)
+    };
+    let manager = if lock == roles::BUN_LOCK {
+        Manager::Bun
+    } else {
+        Manager::Npm
+    };
+    (!locks_off(files, root, lock)).then(|| (manager, join(root, lock)))
+}
 /// The member globs of a `package.json`'s `workspaces`, an array or an
 /// object's `packages` array: `Ok(None)` when it declares none, `Err` when
 /// the manifest does not parse.
@@ -1105,6 +1232,31 @@ pub(crate) const NPM: crate::origins::Public = crate::origins::Public {
     hosts: &["registry.npmjs.org", "registry.yarnpkg.com"],
 };
 
+/// Whether a project installs its dependencies of `kind` itself.
+fn installed(kind: DependencyKind) -> bool {
+    match kind {
+        DependencyKind::Production
+        | DependencyKind::Development
+        | DependencyKind::Optional
+        | DependencyKind::Build => true,
+        DependencyKind::Peer
+        | DependencyKind::Transitive
+        | DependencyKind::Tool
+        | DependencyKind::Toolchain
+        | DependencyKind::GoDirective
+        | DependencyKind::Action
+        | DependencyKind::ReusableWorkflow
+        | DependencyKind::Runner
+        | DependencyKind::ContainerImage
+        | DependencyKind::Provider
+        | DependencyKind::Module
+        | DependencyKind::Chart
+        | DependencyKind::Template
+        | DependencyKind::ReferenceData
+        | DependencyKind::FlakeInput => false,
+    }
+}
+
 /// The node ecosystem: npm and bun share its files; bun extracts only when
 /// npm is disabled.
 pub(crate) struct Descriptor {
@@ -1123,27 +1275,7 @@ impl crate::Ecosystem for Descriptor {
         // What a project installs directly moves through any of its locks. A
         // peer range describes what its consumers may install, and
         // `packageManager`, `engines` and the version files are in no lock.
-        let installed = match dep.kind {
-            DependencyKind::Production
-            | DependencyKind::Development
-            | DependencyKind::Optional
-            | DependencyKind::Build => true,
-            DependencyKind::Peer
-            | DependencyKind::Transitive
-            | DependencyKind::Tool
-            | DependencyKind::Toolchain
-            | DependencyKind::GoDirective
-            | DependencyKind::Action
-            | DependencyKind::ReusableWorkflow
-            | DependencyKind::Runner
-            | DependencyKind::ContainerImage
-            | DependencyKind::Provider
-            | DependencyKind::Module
-            | DependencyKind::Chart
-            | DependencyKind::Template
-            | DependencyKind::ReferenceData
-            | DependencyKind::FlakeInput => false,
-        };
+        let installed = installed(dep.kind);
         Proposing {
             range: match dep.kind {
                 DependencyKind::Peer => Range::Peer,
@@ -1260,7 +1392,8 @@ impl crate::Ecosystem for Descriptor {
         let npm = manager == Manager::Npm;
         let extract_locks = resolutions(&lock_files);
         let finish_locks = lock_files;
-        let entries = Catalogs::new(files, manager);
+        let entries = std::rc::Rc::new(Catalogs::new(files, manager));
+        let workspaces = entries.clone();
         Ok(Prepared {
             also: None,
             extract: Some(Box::new(move |path, text, out| {
@@ -1288,6 +1421,19 @@ impl crate::Ecosystem for Descriptor {
                         .extend(locked::npm(files, &finish_locks, &out.dependencies, npmrcs));
                 }
                 assign_registries(&mut out.dependencies, &mut out.locked, npmrcs);
+                let manifests: BTreeSet<_> = out
+                    .dependencies
+                    .iter()
+                    .filter(|dep| {
+                        crate::roles::leaf(&dep.file) == roles::PACKAGE_JSON && installed(dep.kind)
+                    })
+                    .map(|dep| dep.file.as_str())
+                    .collect();
+                let locks: Vec<_> = manifests
+                    .into_iter()
+                    .filter_map(|path| lockfile(files, &workspaces, path))
+                    .collect();
+                out.lockable.extend(locks);
                 Ok(())
             })),
         })

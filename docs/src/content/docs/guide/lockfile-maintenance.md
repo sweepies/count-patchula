@@ -69,6 +69,7 @@ merged, the daily PR keeps them current.
 | Project | Lockfile he adds |
 |---|---|
 | a Cargo workspace, or a package outside one | `Cargo.lock` at its root |
+| a `package.json` with dependencies | [its package manager's](#node-lockfiles), at the workspace root |
 | a `pyproject.toml` that uses uv: a `[tool.uv]` table, a `uv.toml`, the `uv_build` backend or a uv workspace | `uv.lock` at its root |
 | the topmost `composer.json` | `composer.lock` |
 | a Helm chart with dependencies | `Chart.lock`, or `requirements.lock` beside a `requirements.yaml` |
@@ -80,7 +81,9 @@ He leaves a project alone when:
   can't regenerate;
 - the repository's `.gitignore` files ignore the lockfile, as many libraries
   do;
-- `[tool.uv]` sets `managed = false`;
+- a setting turns its lockfile off: `package-lock=false` or `lockfile=false` in
+  `.npmrc`, `lockfile: false` in `pnpm-workspace.yaml`, `save = false` under
+  `[install.lockfile]` in `bunfig.toml`, or `managed = false` in `[tool.uv]`;
 - `exclude` covers its manifest, as the default does for examples and
   fixtures;
 - a rule sets `active = false` for its `lockfile` updates.
@@ -106,6 +109,22 @@ If one lockfile can't be made, the PR adds the others and the dashboard's
 report names the one left out. He makes the open PR again once a day, which
 tries that one again. The [release-age wait](#the-release-age-wait) covers a new
 lockfile whole, so a release inside its wait holds the PR.
+
+### Which Node lockfile {#node-lockfiles}
+
+For a `package.json`, the first of these that applies names the package manager:
+
+1. a `pnpm-workspace.yaml` that covers the project, unless `packageManager`
+   beside it names another;
+2. `packageManager`, or `devEngines.packageManager`, in the workspace root's
+   `package.json` or the nearest one above it;
+3. a `.yarnrc.yml` (Yarn) or `bunfig.toml` (Bun) at the workspace root;
+4. the format of the repository's other lockfiles, if they share one. If they
+   don't, he adds none;
+5. npm.
+
+He adds no lockfile for pnpm 8 or older, which reads an older format than he
+writes. If he picks the wrong one, set `packageManager`.
 
 ## A PR of its own {#a-pr-of-its-own}
 

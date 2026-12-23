@@ -6,8 +6,8 @@ use crate::{Dependency, Extraction, Files};
 use patchula_words::Manager;
 
 /// Record the lockfile of every project that declares one of `out`'s
-/// dependencies. Cargo's, which needs the parsed workspaces, are recorded as
-/// it finishes.
+/// dependencies. Those of Cargo and the Node managers, which need the parsed
+/// workspaces, are recorded as they finish.
 pub(crate) fn add(files: &Files, out: &mut Extraction) {
     let locks: Vec<_> = out
         .dependencies
@@ -49,15 +49,10 @@ fn lock(files: &Files, dependencies: &[Dependency], dep: &Dependency) -> Option<
         Manager::Pyproject => (leaf(&dep.file) == roles::PYPROJECT)
             .then(|| crate::pypi::settings::uv_lock(&dep.file, files))
             .flatten(),
-        // Recorded as it finishes.
-        Manager::Cargo => None,
+        // Recorded as they finish.
+        Manager::Cargo | Manager::Npm | Manager::Bun => None,
         // Not created yet.
-        Manager::Npm
-        | Manager::Bun
-        | Manager::Bundler
-        | Manager::Mise
-        | Manager::Nix
-        | Manager::Terraform => None,
+        Manager::Bundler | Manager::Mise | Manager::Nix | Manager::Terraform => None,
         // `go.sum` is part of every refresh of a `go.mod`.
         Manager::Go => None,
         // `apm install` also writes the files it deploys, and an
