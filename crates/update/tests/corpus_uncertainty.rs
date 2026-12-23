@@ -7,12 +7,13 @@
 //! warnings that extraction gave. An unread file reaches readers a broken
 //! one does not (a properties file another file's variables resolve
 //! through, an inherited parent), so both run.
-use patchula_manager::{Files, Scanner, Text, Unread};
+use patchula_manager::{Dependency, Files, Scanner, Text, Unread};
 use patchula_report::{Repository, Status};
 use patchula_update::evidence::Target;
 use patchula_update::{Depends, Evidence};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn walk(root: &Path, dir: &Path, scanner: &Scanner, files: &mut Files, all: &mut Vec<String>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -42,9 +43,9 @@ fn walk(root: &Path, dir: &Path, scanner: &Scanner, files: &mut Files, all: &mut
 
 /// Every declaration, keyed as a PR's targets name it, with what it
 /// declares.
-fn declarations(scanner: &Scanner, files: &Files) -> BTreeMap<Target, BTreeSet<String>> {
+fn declarations(dependencies: &[Dependency]) -> BTreeMap<Target, BTreeSet<String>> {
     let mut out = BTreeMap::<Target, BTreeSet<String>>::new();
-    for dep in scanner.extract(files).unwrap().dependencies {
+    for dep in dependencies {
         out.entry(Target {
             file: dep.file.clone(),
             source: dep.source,
@@ -59,7 +60,9 @@ fn declarations(scanner: &Scanner, files: &Files) -> BTreeMap<Target, BTreeSet<S
     out
 }
 
-fn unreached(broken: impl Fn() -> Text) -> Vec<String> {
+/// Extracting the corpus once per file is slow, so the files are shared out
+/// between the cores.
+fn unreached(broken: impl Fn() -> Text + Sync) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
     let config = patchula_config::load(&root).unwrap();
     let scanner = Scanner::new(&config).unwrap();
@@ -76,58 +79,86 @@ fn unreached(broken: impl Fn() -> Text) -> Vec<String> {
             files.insert(path, text.into());
         }
     }
-    let baseline = declarations(&scanner, &files);
+    let baseline = declarations(&scanner.extract(&files).unwrap().dependencies);
+    let paths: Vec<&String> = files.keys().collect();
+    let next = AtomicUsize::new(0);
+    let check = || {
+        let mut unreached = Vec::new();
+        while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            unreached.extend(unreached_by(path, broken(), &scanner, &files, &baseline));
+        }
+        unreached
+    };
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut unreached: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(check)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    unreached.sort();
+    unreached
+}
+
+/// The declarations that changed when `path` was replaced with `broken`,
+/// and that no warning reaches.
+fn unreached_by(
+    path: &str,
+    broken: Text,
+    scanner: &Scanner,
+    files: &Files,
+    baseline: &BTreeMap<Target, BTreeSet<String>>,
+) -> Vec<String> {
     let mut unreached = Vec::new();
-    for path in files.keys() {
-        let mut corrupted = files.clone();
-        corrupted.insert(path.clone(), broken());
-        let extraction = match scanner.extract(&corrupted) {
-            Ok(extraction) => extraction,
-            // The whole repository fails, and nothing is closed or merged.
-            Err(_) => continue,
-        };
-        // A file a lenient format reads as holding nothing, with no
-        // warning, is a file whose declarations were removed: closing
-        // their PRs is right.
-        if extraction.warnings.is_empty() {
+    let mut corrupted = files.clone();
+    corrupted.insert(path.to_owned(), broken);
+    let extraction = match scanner.extract(&corrupted) {
+        Ok(extraction) => extraction,
+        // The whole repository fails, and nothing is closed or merged.
+        Err(_) => return unreached,
+    };
+    // A file a lenient format reads as holding nothing, with no
+    // warning, is a file whose declarations were removed: closing
+    // their PRs is right.
+    if extraction.warnings.is_empty() {
+        return unreached;
+    }
+    let evidence = Evidence::of(&Repository {
+        repository: "corpus".into(),
+        status: Status::Complete,
+        reason: None,
+        package_files: Vec::new(),
+        warnings: extraction.warnings.clone(),
+        skipped: Vec::new(),
+        notices: Vec::new(),
+        lookup_failures: Vec::new(),
+        tooling: Vec::new(),
+        default_branch: None,
+        commit: None,
+    });
+    let after = declarations(&extraction.dependencies);
+    for (target, declared) in baseline {
+        if after.get(target) == Some(declared) {
             continue;
         }
-        let evidence = Evidence::of(&Repository {
-            repository: "corpus".into(),
-            status: Status::Complete,
-            reason: None,
-            package_files: Vec::new(),
-            warnings: extraction.warnings.clone(),
-            skipped: Vec::new(),
-            notices: Vec::new(),
-            lookup_failures: Vec::new(),
-            tooling: Vec::new(),
-            default_branch: None,
-            commit: None,
-        });
-        let after = declarations(&scanner, &corrupted);
-        for (target, declared) in &baseline {
-            if after.get(target) == Some(declared) {
-                continue;
-            }
-            let depends = Depends::Targets {
-                targets: BTreeSet::from([target.clone()]),
-                files: BTreeSet::new(),
-                whole_extraction: false,
-            };
-            if evidence.certain(&depends).is_some() {
-                unreached.push(format!(
-                    "{path} broken: {} {} {} changed, warnings {:?}",
-                    target.file,
-                    target.source,
-                    target.package,
-                    extraction
-                        .warnings
-                        .iter()
-                        .map(|w| (&w.scope, &w.message))
-                        .collect::<Vec<_>>()
-                ));
-            }
+        let depends = Depends::Targets {
+            targets: BTreeSet::from([target.clone()]),
+            files: BTreeSet::new(),
+            whole_extraction: false,
+        };
+        if evidence.certain(&depends).is_some() {
+            unreached.push(format!(
+                "{path} broken: {} {} {} changed, warnings {:?}",
+                target.file,
+                target.source,
+                target.package,
+                extraction
+                    .warnings
+                    .iter()
+                    .map(|w| (&w.scope, &w.message))
+                    .collect::<Vec<_>>()
+            ));
         }
     }
     unreached

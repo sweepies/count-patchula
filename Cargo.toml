@@ -35,6 +35,9 @@ thiserror = "2"
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
+# Tests spend most of their time in dependencies (Pkl, regex, JSON, SQLite), which
+# rarely rebuild, so optimize those and leave the workspace crates fast to compile.
+opt-level = 1
 debug = 0
 
 # Release binaries trade build time for speed: LTO across the workspace and its

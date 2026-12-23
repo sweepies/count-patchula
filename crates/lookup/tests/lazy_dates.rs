@@ -15,7 +15,7 @@ use patchula_manager::{Dependency, EditForm, Syntax};
 use patchula_versioning::Ecosystem;
 use patchula_words::{DependencyKind, Manager, Scheme, Source, Update};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// What the source would answer for one version.
 #[derive(Clone, Copy, Debug)]
@@ -54,8 +54,13 @@ fn dependency(source: Source, current: &str, resolved: Option<&str>) -> Dependen
     }
 }
 
+/// The default configuration, evaluated once: the random catalogs ask for a
+/// fresh copy every round, and evaluating Pkl costs more than the round.
 fn config() -> patchula_config::Config {
-    patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap()
+    static CONFIG: LazyLock<patchula_config::Config> = LazyLock::new(|| {
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap()
+    });
+    CONFIG.clone()
 }
 
 /// `releases` as the source lists them, newest first, each pending.
