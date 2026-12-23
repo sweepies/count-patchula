@@ -613,6 +613,28 @@ enum Refresh {
 }
 
 impl Refresh {
+    /// The managers a file named `leaf` that this claims belongs to.
+    fn managers(&self, leaf: &str) -> Vec<Manager> {
+        let managers: &[Manager] = match self {
+            Self::Locks(managers)
+            | Self::LocksBesideManifest(managers)
+            | Self::Manifests(managers)
+            | Self::Path(_, managers) => managers,
+            Self::MiseLocks => &[Manager::Mise],
+            Self::Never => &[],
+        };
+        let named = |manager: &Manager| {
+            let files = roles::files(*manager);
+            files.locks.supported.contains(&leaf) || files.manifests.contains(&leaf)
+        };
+        // One manager owns whatever its table does not name, such as
+        // `mise.<env>.lock`.
+        managers
+            .iter()
+            .copied()
+            .filter(|manager| managers.len() == 1 || named(manager))
+            .collect()
+    }
     /// Whether `leaf` in `directory` is this ecosystem's maintenance work
     /// under `config`, given the snapshot's paths.
     fn claims(
@@ -761,11 +783,25 @@ const _: () = match Ecosystem::Node {
     | Ecosystem::FluxBundle => (),
 };
 
-/// The refresh jobs `paths` holds under `config`: a supported lockfile's
+/// The files that ask for a refresh job, each with a manager it belongs to.
+#[derive(Clone, Debug, Default)]
+pub struct Locks(BTreeSet<(Manager, String)>);
+impl Locks {
+    /// Whether a rule's managers and files take one of these.
+    pub fn selected(&self, select: &patchula_config::Selector) -> bool {
+        self.0.iter().any(|(manager, path)| {
+            (select.managers.is_empty() || select.managers.contains(manager))
+                && select.files.matches(path)
+        })
+    }
+}
+
+/// The refresh jobs `paths` holds under `config`, each with the files that
+/// ask for it: a supported lockfile's
 /// directory claims its ecosystem's whole-directory work. First match wins,
 /// in `REFRESH_ORDER`.
-pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeSet<Job> {
-    let mut jobs = BTreeSet::new();
+pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeMap<Job, Locks> {
+    let mut jobs: BTreeMap<Job, Locks> = BTreeMap::new();
     for path in paths {
         let leaf = leaf(path);
         let Some(ecosystem) = REFRESH_ORDER
@@ -778,7 +814,11 @@ pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeSet<Job> 
         if ecosystem == Ecosystem::Mise && leaf != MISE_LOCK {
             job.lockfile = Some(leaf.to_owned());
         }
-        jobs.insert(job);
+        let managers = refresh(ecosystem).managers(leaf);
+        jobs.entry(job)
+            .or_default()
+            .0
+            .extend(managers.into_iter().map(|manager| (manager, path.clone())));
     }
     jobs
 }

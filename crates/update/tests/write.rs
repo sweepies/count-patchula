@@ -6058,7 +6058,6 @@ async fn a_maintenance_pr_lists_the_files_it_refreshed() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(body.contains("Scheduled"), "{body}");
     assert!(body.contains("mise.toml"), "{body}");
     check_transcript();
 }

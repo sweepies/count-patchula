@@ -130,7 +130,7 @@ event gets a full run.
   branches, PRs and dashboard against the last complete run. It also checks
   relevant CI results for fallback merges. Unexpected changes trigger a run.
 - **An update is due.** The server considers release ages, schedule windows,
-  maintenance and hourly PR slots even if the repository hasn't changed.
+  the daily lockfile refresh and hourly PR slots even if the repository hasn't changed.
 - **Nothing changed.** The server can reuse the previous answer or rebuild
   the report from cached inputs. Digest refreshes and discovery still cost
   requests. A missing config needs only a check for a newly added file.

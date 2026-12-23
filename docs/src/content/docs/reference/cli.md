@@ -82,7 +82,7 @@ Exit codes: 0 = nothing selected is left to apply; 1 = runtime error; 2 = usage 
 | `--default-config` | Use default configuration when the working tree has no `patchula.pkl`, instead of prompting. Conflicts with `--config`. |  |
 | `--manager <MANAGER>` | Only updates from this manager; repeat for more. One of `npm`, `bun`, `github-actions`, `mise`, `cargo`, `dockerfile`, `compose`, `go`, `terraform`, `kubernetes`, `kustomize`, `flux`, `helm-values`, `pyproject`, `pre-commit`, `helm`, `devcontainer`, `woodpecker`, `copier`, `maven`, `gradle`, `nuget`, `bundler`, `composer`, `gitlabci`, `gitlabci-include`, `nix`, `apm`, `pkl`, `regex`. |  |
 | `--dependency <PATTERN>` | Only dependencies matching this name or package, with config's `glob:`, `regex:` and `!`; repeat for more. |  |
-| `--type <TYPE>` | Only updates of this type; repeat for more. One of `major`, `minor`, `patch`, `pin`, `digest`. |  |
+| `--type <TYPE>` | Only updates of this type; repeat for more. One of `major`, `minor`, `patch`, `lockfile`, `pin`, `digest`. |  |
 | `--dry-run` | Print the unified diff of what would be written, and write nothing. |  |
 | `--check` | Write nothing; exit 3 if any selected update is waiting, or 4 if a lookup failed. |  |
 | `--copier` | Also run `copier update` for each selected template before other updates. Template code runs locally as you; the tree must be clean and `--trust` is never passed. |  |

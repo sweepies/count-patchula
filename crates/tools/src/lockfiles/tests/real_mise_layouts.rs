@@ -462,7 +462,7 @@ fn listed_config() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"**/.mise.toml\"; \"**/.tool-versions\"; \"**/mise.*.toml\"; \"**/.config/mise.*.toml\"; \"**/.mise.*.toml\"; \"**/.config/mise/config.toml\"; \"**/.config/mise/mise.toml\"; \"**/mise/config.toml\"; \"**/mise/config.*.toml\"; \"**/.mise/config.toml\"; \"**/conf.d/**\"; \"tasks.toml\"; \"more-tasks/**\"; \"**/mise-tasks/**\"; \"**/.mise-tasks/**\"; \"**/.mise/tasks/**\"; \"**/.config/mise/tasks/**\"; \"**/mise/tasks/**\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"**/.mise.toml\"; \"**/.tool-versions\"; \"**/mise.*.toml\"; \"**/.config/mise.*.toml\"; \"**/.mise.*.toml\"; \"**/.config/mise/config.toml\"; \"**/.config/mise/mise.toml\"; \"**/mise/config.toml\"; \"**/mise/config.*.toml\"; \"**/.mise/config.toml\"; \"**/conf.d/**\"; \"tasks.toml\"; \"more-tasks/**\"; \"**/mise-tasks/**\"; \"**/.mise-tasks/**\"; \"**/.mise/tasks/**\"; \"**/.config/mise/tasks/**\"; \"**/mise/tasks/**\" } } }\n".into(),
         )]),
     )
     .unwrap()
@@ -1437,7 +1437,7 @@ async fn real_mise_layouts_maintain_a_lock_beside_a_listed_tool_list() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
         )]),
     )
     .unwrap();
@@ -1769,7 +1769,7 @@ async fn real_mise_layouts_include_task_files_from_the_configured_folder() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"mise/config.toml\"; \"mise/tasks.toml\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"mise/config.toml\"; \"mise/tasks.toml\" } } }\n".into(),
         )]),
     )
     .unwrap();

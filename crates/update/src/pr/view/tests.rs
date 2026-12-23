@@ -115,8 +115,7 @@ fn outcome(plan: &Plan) -> (BranchStatus, Option<String>, Vec<bool>, bool) {
             Hold::Batched,
             Hold::ClosedByOwner,
             Hold::LockfilesCurrent,
-            Hold::MaintenanceWindow,
-            Hold::MaintenanceDone,
+            Hold::Refused(String::new()),
             Hold::Blocked(String::new()),
         ]
         .iter()

@@ -5,7 +5,9 @@
 //! `job()` errors and generation failures produce. Tests that run a tool
 //! live in patchula-tools.
 use super::*;
-use crate::maintenance::{defer_completed_refresh, maintenance, record_refresh};
+use crate::maintenance::{LastRefresh, maintenance, record_refresh};
+use crate::plan::Hold;
+use crate::pull_requests::merge_requested;
 use patchula_lockfiles::{self as contract, Ecosystem, Job, Scope};
 use patchula_words::Manager;
 
@@ -24,12 +26,12 @@ fn job(dep: &Dependency, update: &Update, snapshot: &Snapshot) -> Result<Option<
 fn config() -> Config {
     config_with("")
 }
-fn config_with(lockfiles: &str) -> Config {
+fn config_with(amend: &str) -> Config {
     patchula_config::load_files(
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            format!("amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; {lockfiles} }}\n"),
+            format!("amends \"PatchulaConfig.pkl\"\n{amend}\n"),
         )]),
     )
     .unwrap()
@@ -74,80 +76,119 @@ fn monday() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T01:00:00Z".parse().unwrap()
 }
 
-#[tokio::test]
-async fn scheduled_refresh_uses_stable_name_windows_weekly_cadence_and_wait_hours() {
+/// The refresh plan of a repository with a `Cargo.lock`, under `rules`.
+fn refresh_at(
+    rules: &str,
+    since: Option<&str>,
+    now: &str,
+    last: Option<&LastRefresh>,
+    open: bool,
+) -> Option<Plan> {
     let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
-    let snapshot = snapshot(&files);
-    let mut config = config();
-    let repo = repo();
-    let p = maintenance(
-        &repo,
-        &Planning::new(&config, &[], &snapshot).unwrap(),
-        None,
-        monday(),
+    let open = open.then(|| "patchula/lock-file-maintenance".to_owned());
+    maintenance(
+        &repo(),
+        &Planning::new(&config_with(rules), &[], &snapshot(&files)).unwrap(),
+        since.map(|since| since.parse().unwrap()),
+        now.parse().unwrap(),
+        last,
+        &open.into_iter().collect(),
     )
     .unwrap()
-    .unwrap();
-    assert_eq!(p.action().branch, "patchula/lock-file-maintenance");
-    assert_eq!(p.action().status, BranchStatus::Planned);
-    let outside = maintenance(
-        &repo,
-        &Planning::new(&config, &[], &snapshot).unwrap(),
-        None,
-        monday() + chrono::Duration::days(1),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(outside.action().status, BranchStatus::Skipped);
+}
+/// What a refresh that ended in `hold` at `at` is recorded as.
+async fn recorded(at: &str, hold: Hold) -> Option<LastRefresh> {
     let cache = patchula_cache::Cache::open(":memory:", Default::default())
         .await
         .unwrap();
-    let mut p = crate::plan::testing::Draft::from(p)
-        .lockfiles_ready(true)
-        .build();
-    p.hold(crate::plan::Hold::LockfilesCurrent);
-    record_refresh(&cache, &[p], &[], monday()).await.unwrap();
-    for days in [0, 7] {
-        config.lockfiles.wait_hours = 200;
-        let now = monday() + chrono::Duration::days(days);
-        let mut p = maintenance(
-            &repo,
-            &Planning::new(&config, &[], &snapshot).unwrap(),
-            None,
-            now,
-        )
-        .unwrap()
+    let mut plan = refresh_at("", None, at, None, false).unwrap();
+    plan.hold(hold);
+    record_refresh(&cache, &[plan], &[], at.parse().unwrap())
+        .await
         .unwrap();
-        defer_completed_refresh(&cache, &mut p, &config, now)
-            .await
-            .unwrap();
-        assert_eq!(p.action().status, BranchStatus::Skipped);
-    }
-    config.lockfiles.wait_hours = 0;
-    let mut next = maintenance(
-        &repo,
-        &Planning::new(&config, &[], &snapshot).unwrap(),
-        None,
-        monday() + chrono::Duration::days(7),
-    )
-    .unwrap()
-    .unwrap();
-    defer_completed_refresh(
-        &cache,
-        &mut next,
-        &config,
-        monday() + chrono::Duration::days(7),
-    )
-    .await
-    .unwrap();
-    assert_eq!(next.action().status, BranchStatus::Planned);
+    cache
+        .state(&crate::maintenance::refresh_scope("demo/app"))
+        .await
+        .unwrap()
+}
+
+/// Lockfiles are refreshed on the first run of each day, and an ordinary run
+/// in between keeps only the PR a refresh left open, or its refusal.
+#[tokio::test]
+async fn lockfiles_are_refreshed_once_a_day() {
+    let run = |now, last, open| refresh_at("", None, now, last, open);
+    let first = run("2026-10-19T15:00:00Z", None, false).unwrap();
+    assert_eq!(first.action().branch, "patchula/lock-file-maintenance");
+    assert_eq!(first.action().status, BranchStatus::Planned);
+
+    let refused = Hold::Refused("too new".into());
+    let last = recorded("2026-10-19T15:00:00Z", refused.clone()).await;
+    let later = run("2026-10-19T23:00:00Z", last.as_ref(), false).unwrap();
+    assert!(later.held(&refused), "{:?}", later.action());
+    let kept = run("2026-10-19T23:00:00Z", last.as_ref(), true).unwrap();
+    assert_eq!(kept.action().status, BranchStatus::Planned);
+    assert!(!kept.retry(), "its receipt may restore it");
+    let next = run("2026-10-20T00:10:00Z", last.as_ref(), true).unwrap();
+    assert!(next.retry(), "a new day refreshes the open PR too");
+    // Closing the PR holds it for the day it was refreshed on.
+    assert_eq!(kept.update_key(), first.update_key());
+    assert_ne!(next.update_key(), first.update_key());
+
+    // The base branch already has what the open PR would change.
+    let last = recorded("2026-10-19T15:00:00Z", Hold::LockfilesCurrent).await;
+    assert!(run("2026-10-19T23:00:00Z", last.as_ref(), true).is_none());
+
+    // An error is no answer, so the next run tries again.
+    let blocked = Hold::Blocked("error".into());
+    assert!(recorded("2026-10-19T15:00:00Z", blocked).await.is_none());
+}
+
+/// Windows replace the daily refresh: one that opened since the last refresh
+/// is due, however long ago the last run was.
+#[tokio::test]
+async fn a_refresh_follows_its_windows() {
+    let monday = "defaults { windows { new Window { cron { \"0 3 * * 1\" } } } }";
+    let due = |since, now, last: Option<&LastRefresh>| {
+        refresh_at(monday, since, now, last, false).is_some()
+    };
+    assert!(!due(None, "2026-10-19T15:00:00Z", None));
+    let before = Some("2026-10-19T02:00:00Z");
+    assert!(due(before, "2026-10-19T15:00:00Z", None));
+    let last = recorded("2026-10-19T15:00:00Z", Hold::LockfilesCurrent).await;
+    let last = last.as_ref();
+    assert!(!due(None, "2026-10-25T15:00:00Z", last));
+    let ran = Some("2026-10-27T09:00:00Z");
+    assert!(due(ran, "2026-10-27T10:00:00Z", last));
+}
+
+/// Rules that select `lockfile` updates, or every update, give the refresh
+/// its policy; a rule about packages does not.
+#[test]
+fn rules_apply_to_lockfile_updates() {
+    let rule = |select: &str, apply: &str| {
+        refresh_at(
+            &format!("rules {{ new Rule {{ select {{ {select} }} apply {{ {apply} }} }} }}"),
+            None,
+            "2026-10-19T15:00:00Z",
+            None,
+            false,
+        )
+    };
+    let merges = |select| merge_requested(&rule(select, "merge = true").unwrap());
+    assert!(merges("updates { \"lockfile\" }"));
+    assert!(merges("managers { \"cargo\" }"));
+    assert!(merges("files { \"Cargo.lock\" }"));
+    assert!(!merges("updates { \"patch\" }"));
+    assert!(!merges("managers { \"npm\" }"));
+    assert!(!merges("packages { \"serde\" }"));
+    assert!(rule("updates { \"lockfile\" }", "active = false").is_none());
 }
 
 #[test]
-fn mise_lock_maintenance_respects_refresh_and_unlocked_manifests_need_no_job() {
+fn mise_lock_is_refreshed_and_unlocked_manifests_need_no_job() {
     let files = BTreeMap::from([("mise.toml".into(), "[tools]\nnode='22.0.0'\n".into())]);
     let mut snapshot = snapshot(&files);
-    let mut config = config();
+    let config = config();
     let dep = patchula_manager::Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&files))
@@ -159,27 +200,17 @@ fn mise_lock_maintenance_respects_refresh_and_unlocked_manifests_need_no_job() {
             .unwrap();
     assert!(job(&dep, &update, &snapshot).unwrap().is_none());
     snapshot.paths.insert("mise.lock".into());
-    config.lockfiles.refresh = false;
-    assert!(
-        maintenance(
-            &repo(),
-            &Planning::new(&config, &[], &snapshot).unwrap(),
-            None,
-            monday()
-        )
-        .unwrap()
-        .is_none()
-    );
     assert!(
         job(&dep, &update, &snapshot).unwrap().is_some(),
         "ordinary updates must still refresh a committed lock"
     );
-    config.lockfiles.refresh = true;
     let plan = maintenance(
         &repo(),
         &Planning::new(&config, &[], &snapshot).unwrap(),
         None,
         monday(),
+        None,
+        &Default::default(),
     )
     .unwrap()
     .unwrap();
@@ -278,6 +309,8 @@ fn actions_lock_maintenance_needs_the_lockfile() {
             &Planning::new(&config, &[], &snapshot(files)).unwrap(),
             None,
             monday(),
+            None,
+            &Default::default(),
         )
         .unwrap()
         .unwrap()
@@ -308,7 +341,9 @@ fn actions_lock_maintenance_needs_the_lockfile() {
             &repo(),
             &Planning::new(&config, &[], &snapshot(&elsewhere)).unwrap(),
             None,
-            monday()
+            monday(),
+            None,
+            &Default::default()
         )
         .unwrap()
         .is_none()
@@ -1668,7 +1703,7 @@ fn a_batched_minor_waits_as_a_minor_not_the_strictest_kind() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nrules { new Rule { select { updates { \"major\" } } apply { waitHours = 720 } } }\n"
+            "amends \"PatchulaConfig.pkl\"\nrules { new Rule { select { updates { \"major\" } } apply { waitHours = 720 } } }\n"
                 .into(),
         )]),
     )
@@ -2624,13 +2659,15 @@ mod goldens {
             &Planning::new(&config(), &[], &snapshot(&files)).unwrap(),
             None,
             monday(),
+            None,
+            &Default::default(),
         )
         .unwrap()
         .unwrap();
         assert!(plan.is_maintenance());
         assert_eq!(
             plan.fingerprint(),
-            "bc0e3393fd73e009c48b2be873b438fe5ea2faf43d0f46e5172e437ac7ec3ca1"
+            "e25d310afeda916b3a11e86ac84e63bc89e69db4d0ee2fc094150b292a5b27a5"
         );
         assert_eq!(plan.input_fingerprint(), plan.fingerprint());
         assert_eq!(
@@ -2639,7 +2676,7 @@ mod goldens {
         );
         assert_eq!(
             plan.update_key(),
-            "d3c1c8b303ee1c578114178e5957276d7cb6de35a62cccb5bd34cb6fb97e05a6"
+            "1aabdb36cdc284765fe61fbc49188414daf4dc4545e75d1435d0d75630c87154"
         );
     }
 
@@ -3076,7 +3113,7 @@ fn broken_current_rule() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
+            "amends \"PatchulaConfig.pkl\"\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
                 .into(),
         )]),
     )
@@ -3181,6 +3218,8 @@ fn a_rule_error_holds_lockfile_maintenance() {
         .unwrap(),
         None,
         monday(),
+        None,
+        &Default::default(),
     )
     .unwrap()
     .unwrap();

@@ -49,10 +49,10 @@ pub(super) struct Written {
 
 /// The branches of `plans` whose pull request the Count merges itself once
 /// its checks pass.
-fn merging(plans: &[Plan], config: &Config) -> std::collections::BTreeSet<String> {
+fn merging(plans: &[Plan]) -> std::collections::BTreeSet<String> {
     plans
         .iter()
-        .filter(|plan| patchula_update::pull_requests::merge_requested(plan, &config.defaults))
+        .filter(|plan| patchula_update::pull_requests::merge_requested(plan))
         .map(|plan| plan.action().branch.clone())
         .collect()
 }
@@ -214,10 +214,6 @@ impl Write<'_> {
                 return Ok(written);
             }
         };
-        if let Err(failure) = self.maintenance(repo, &planning, &mut plans, since).await? {
-            failed(repo, failure);
-            return Ok(written);
-        }
         // Every write needs the inventory read during lookup; a missing one
         // is a broken invariant, failed closed rather than assumed away.
         // `inventory` is `None` exactly on a dry run from here on.
@@ -232,6 +228,21 @@ impl Write<'_> {
                 }
             }
         };
+        if let Err(failure) = self
+            .maintenance(
+                repo,
+                work.tree.as_deref(),
+                &planning,
+                &mut plans,
+                since,
+                inventory,
+            )
+            .await?
+        {
+            failed(repo, failure);
+            return Ok(written);
+        }
+        work.refresh_due = patchula_update::maintenance::next_refresh(&planning, self.now);
         // Where the full write path reads open pull requests and branches
         // from; the receipts path decides it, and a dry run never lists.
         let mut listing = Listing::Rest;
@@ -297,7 +308,7 @@ impl Write<'_> {
                         &repo.repository,
                         &plans,
                     ));
-                    written.merging = merging(&plans, &config);
+                    written.merging = merging(&plans);
                     written
                         .branches
                         .extend(plans.into_iter().map(|p| p.into_action()));
@@ -543,7 +554,7 @@ impl Write<'_> {
         if let Some(reason) = stale_reason {
             stale(repo, reason);
         }
-        written.merging = merging(&plans, &config);
+        written.merging = merging(&plans);
         written
             .branches
             .extend(plans.into_iter().map(|p| p.into_action()));
@@ -687,30 +698,54 @@ impl Write<'_> {
         }
     }
 
-    /// The lockfile-maintenance plan, when one is due. A planning failure
+    /// The lockfile-maintenance plan, when the repository has one. A planning failure
     /// comes from this repository's config and fails only the repository
     /// (`Err`); a cache failure fails the run (the outer `Err`).
     async fn maintenance(
         &self,
         repo: &Repository,
+        tree: Option<&str>,
         planning: &Planning<'_>,
         plans: &mut Vec<Plan>,
         since: Option<chrono::DateTime<chrono::Utc>>,
+        inventory: Option<&Inventory>,
     ) -> Result<std::result::Result<(), StepFailure>> {
-        let planned = patchula_update::maintenance::maintenance(repo, planning, since, self.now);
-        let mut maintenance = match planned {
-            Ok(Some(maintenance)) => maintenance,
-            Ok(None) => return Ok(Ok(())),
+        use patchula_update::maintenance::{LastRefresh, maintenance, refresh_scope};
+        let last = self
+            .engine
+            .cache
+            .state::<LastRefresh>(&refresh_scope(&repo.repository))
+            .await?;
+        let open: std::collections::BTreeSet<String> = inventory
+            .map(|inventory| inventory.pull_requests(&repo.repository))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|pr| pr.pr.head.branch)
+            .collect();
+        let mut plan = match maintenance(repo, planning, since, self.now, last.as_ref(), &open) {
+            Ok(plan) => plan,
             Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
         };
-        patchula_update::maintenance::defer_completed_refresh(
-            &self.engine.cache,
-            &mut maintenance,
-            planning.evaluator.config(),
-            self.now,
-        )
-        .await?;
-        plans.push(maintenance);
+        if let Some(plan) = plan
+            .as_mut()
+            .filter(|plan| !plan.retry() && open.contains(&plan.action().branch))
+            && let Some(tree) = tree
+        {
+            // The listing extraction read, which the cache answers again.
+            // The snapshot names only the files extraction reads, and many
+            // lockfiles are not among them.
+            match self.engine.github.tree(&repo.repository, tree).await {
+                Ok(entries) => plan.read_base(
+                    entries
+                        .into_iter()
+                        .filter(|entry| entry.kind == "blob")
+                        .map(|entry| (entry.path, entry.sha))
+                        .collect(),
+                ),
+                Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
+            }
+        }
+        plans.extend(plan);
         Ok(Ok(()))
     }
 

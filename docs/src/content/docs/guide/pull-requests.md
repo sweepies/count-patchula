@@ -19,7 +19,7 @@ dependency and the line it moves along:
 | a [Pkl package's repository](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) | `patchula/jdx-hk`, and `patchula/major-jdx-hk` for its majors |
 | new pins and digests | `patchula/pin-dependencies` |
 | a pin that fixes an advisory, or pins [reference data](/guide/configuration/#reference-data) | `patchula/pin-lodash` |
-| lockfile maintenance | `patchula/lock-file-maintenance` |
+| the daily [lockfile update](/guide/lockfile-maintenance/) | `patchula/lock-file-maintenance` |
 | the batch | `patchula/batch` |
 
 Registry-qualified packages use the package name, not the registry URL, so a
@@ -57,7 +57,8 @@ exception.
 `rebase = "conflicts"` (the default) leaves a branch on an older base while it
 still applies cleanly. `"behind"` rebases whenever the base moves. Branches with
 regenerated lockfiles are rebuilt whenever the base changes, since a moved base
-can change what the tool resolves.
+can change what the tool resolves. The daily lockfile update is rebuilt only
+when the base changes a file it writes.
 
 ### The rebasing banner
 
@@ -236,7 +237,7 @@ from a failed lookup. An unrelated lookup failure needn't block cleanup.
 
 Groups also wait for file and source problems anywhere in the extraction
 because an unseen member might belong to the group. Batches inherit every
-item's requirements. Maintenance depends on extraction alone. An unreadable
+item's requirements. The lockfile update depends on extraction alone. An unreadable
 target marker or a branch without a PR requires a clear result across the
 repository. Tool and cache warnings from the write itself don't change
 [cleanup evidence](/internals/engine/#decide-when-cleanup-and-merging-are-safe).

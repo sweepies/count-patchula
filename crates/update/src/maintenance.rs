@@ -1,37 +1,67 @@
-//! Scheduled lockfile maintenance: a refresh plan over the lockfiles the
-//! enabled ecosystems claim, held between windows or after a completed run.
+//! The `lockfile` update: a refresh plan over the lockfiles the enabled
+//! ecosystems claim, run once a day or in the repository's own windows.
 use crate::error::{Error, PlanError};
 use crate::{Hold, Plan, Planning, branch_name};
+use chrono::{DateTime, Utc};
 use patchula_cache::State;
-use patchula_config::Config;
 use patchula_lockfiles::{Ecosystem, refresh_jobs};
 use patchula_manager::hash;
-use patchula_report::{BranchAction, BranchStatus, Repository};
+use patchula_report::{BranchAction, BranchStatus, FileAction, Repository};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 
-/// Keep the scheduled branch in desired names between windows, so ordinary
-/// dependency runs do not close an outstanding maintenance PR.
+/// What one lockfile refresh plan needs beyond its jobs.
+#[derive(Debug, Default)]
+pub(crate) struct Upkeep {
+    /// The day of the refresh the plan's PR carries: a PR its owner closed
+    /// stays closed until the next one.
+    pub period: String,
+    /// Whether the Count merges the PR once its checks pass.
+    pub merge: bool,
+    pub labels: BTreeSet<String>,
+    /// The base branch's blob at each path, once [`Plan::read_base`] gave
+    /// them.
+    pub base: Option<HashMap<String, String>>,
+}
+impl Upkeep {
+    /// Whether the base branch still holds what `files` were written over.
+    pub fn at_base(&self, files: &[FileAction]) -> bool {
+        self.base.as_ref().is_some_and(|base| {
+            files.iter().all(|file| {
+                // An added file has no blob to be written over.
+                base.get(&file.path).map_or("", String::as_str) == file.blob_sha
+            })
+        })
+    }
+}
+
+/// The `lockfile` update: one plan that refreshes every lockfile the rules
+/// leave active. It runs when each of its windows opened since `last`, the
+/// last refresh, and at most once a day. In between, the plan stands only for
+/// its PR, when its branch is among the `open` ones, so ordinary runs keep,
+/// merge or rebuild that one, and for a refusal, so its reason stays reported.
 pub fn maintenance(
     repository: &Repository,
     planning: &Planning<'_>,
-    since: Option<chrono::DateTime<chrono::Utc>>,
-    now: chrono::DateTime<chrono::Utc>,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    last: Option<&LastRefresh>,
+    open: &BTreeSet<String>,
 ) -> Result<Option<Plan>, PlanError> {
-    use chrono::Datelike;
-    let config = planning.evaluator.config();
+    let evaluator = &planning.evaluator;
+    let config = evaluator.config();
     let dependencies = planning.dependencies;
-    let snapshot = planning.snapshot;
-    if !config.lockfiles.refresh {
-        return Ok(None);
-    }
-    let mut jobs: Vec<_> = refresh_jobs(config, &snapshot.paths).into_iter().collect();
-    if jobs.is_empty() {
-        return Ok(None);
-    }
-    // `mise lock` relocks every tool, so each mise job names the tools whose
-    // lookups failed closed, as an update's job does, for the run to leave
-    // them as locked.
-    for job in &mut jobs {
+    let mut jobs = Vec::new();
+    let mut policies = Vec::new();
+    let mut wait_error = None;
+    for (mut job, locks) in refresh_jobs(config, &planning.snapshot.paths) {
+        let policy = evaluator.lockfile_policy(|select| locks.selected(select));
+        if !policy.active {
+            continue;
+        }
+        // `mise lock` relocks every tool, so each mise job names the tools
+        // whose lookups failed closed, as an update's job does, for the run
+        // to leave them as locked.
         if job.ecosystem == Ecosystem::Mise {
             job.redirected = dependencies
                 .iter()
@@ -40,43 +70,63 @@ pub fn maintenance(
                 .map(|dep| dep.name.clone())
                 .collect();
         }
-    }
-    // A maintenance job has no single dependency, so it waits the strictest
-    // effective wait the rules give the repository's dependencies in its
-    // ecosystem. A rule error holds the plan with the error, so no tool
-    // relocks under a wait of 0.
-    let mut wait_error = None;
-    for job in &mut jobs {
-        if !patchula_lockfiles::waits(job.ecosystem) {
-            continue;
+        // The job moves packages no update names, so it waits the strictest
+        // wait the rules give the repository's dependencies in its
+        // ecosystem. A rule error holds the plan with the error, so no tool
+        // relocks under a wait of 0.
+        if patchula_lockfiles::waits(job.ecosystem) {
+            let deps = dependencies
+                .iter()
+                .copied()
+                .filter(|dep| patchula_lockfiles::ecosystem(dep.manager) == Some(job.ecosystem));
+            match evaluator.lockfile_wait_hours(deps) {
+                Ok(wait) => job.wait_hours = wait.unwrap_or(0).max(policy.wait_hours),
+                Err(error) => wait_error = Some(error),
+            }
         }
-        let deps = dependencies
-            .iter()
-            .copied()
-            .filter(|dep| patchula_lockfiles::ecosystem(dep.manager) == Some(job.ecosystem));
-        match planning.evaluator.lockfile_wait_hours(deps) {
-            Ok(wait) => job.wait_hours = wait,
-            Err(error) => wait_error = Some(error),
-        }
+        jobs.push(job);
+        policies.push(policy);
     }
-    let due = patchula_config::due(&config.maintenance_windows(), since, now);
-    let period = format!("{}-{:02}", now.iso_week().year(), now.iso_week().week());
+    let Some(first) = policies.first() else {
+        return Ok(None);
+    };
+    let refreshed = last.and_then(LastRefresh::at);
+    let due = refreshed.is_none_or(|last| last.date_naive() != now.date_naive())
+        && policies.iter().all(|policy| {
+            if policy.windows.is_empty() {
+                true
+            } else {
+                patchula_config::due(&policy.windows, refreshed.or(since), now)
+            }
+        });
+    let branch = branch_name(&config.prs.branch, crate::plan::MAINTENANCE_LABEL)?;
+    let open = open.contains(&branch);
+    let refusal = match last.map(|last| &last.outcome) {
+        _ if due => None,
+        // Without a plan, a PR the base branch caught up with closes as
+        // obsolete.
+        Some(Outcome::Current) => return Ok(None),
+        _ if open => None,
+        Some(Outcome::Refused(reason)) => Some(reason.clone()),
+        Some(Outcome::Published) | None => return Ok(None),
+    };
+    let period = if due { now } else { refreshed.unwrap_or(now) };
     let fingerprint = hash(
-        serde_json::to_string(&(period, &jobs, &config.lockfiles))
+        serde_json::to_string(&(&jobs, &config.lockfiles))
             .unwrap()
             .as_bytes(),
     );
     let mut plan = Plan::maintenance(
         BranchAction {
             repository: repository.repository.clone(),
-            branch: branch_name(&config.prs.branch, crate::plan::MAINTENANCE_LABEL)?,
+            branch,
             base_commit: repository
                 .commit
                 .clone()
                 .ok_or(PlanError::MissingExtractionCommit)?,
             status: BranchStatus::Planned,
             reason: None,
-            message: format!("{} lock file maintenance", config.defaults.commit_prefix),
+            message: format!("{} lock file maintenance", first.commit_prefix),
             previous_commit: None,
             commit: None,
             verified: None,
@@ -85,71 +135,115 @@ pub fn maintenance(
         },
         jobs,
         fingerprint,
+        Upkeep {
+            period: period.date_naive().to_string(),
+            merge: policies.iter().all(|policy| policy.merge),
+            labels: policies
+                .iter()
+                .flat_map(|policy| policy.labels.iter().cloned())
+                .collect(),
+            base: None,
+        },
     );
     if let Some(error) = wait_error {
         plan.hold(Hold::Blocked(error));
     }
-    if !due {
-        plan.hold(Hold::MaintenanceWindow);
+    if let Some(reason) = refusal {
+        plan.hold(Hold::Refused(reason));
+    }
+    if due && open {
+        // A receipt proves the PR holds the last refresh, not this one.
+        plan.request_retry();
     }
     Ok(Some(plan))
 }
 
-/// When a repository's lockfile maintenance last completed.
+/// When a refresh of `repository`'s lockfiles can next run: the first window
+/// to open after `now`, or the next day without one. `None` when it has no
+/// lockfile to refresh.
+pub fn next_refresh(planning: &Planning<'_>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let evaluator = &planning.evaluator;
+    refresh_jobs(evaluator.config(), &planning.snapshot.paths)
+        .values()
+        .map(|locks| evaluator.lockfile_policy(|select| locks.selected(select)))
+        .filter(|policy| policy.active)
+        .filter_map(|policy| {
+            if policy.windows.is_empty() {
+                let tomorrow = now.date_naive().succ_opt()?;
+                return Some(tomorrow.and_time(chrono::NaiveTime::MIN).and_utc());
+            }
+            policy
+                .windows
+                .iter()
+                .filter_map(|window| patchula_config::window_after(window, now))
+                .min()
+        })
+        .min()
+}
+
+/// The last refresh of a repository's lockfiles that came to an answer.
 #[derive(Serialize, Deserialize)]
-pub struct MaintenanceSuccess(pub i64);
-impl State for MaintenanceSuccess {
-    const NAMESPACE: &'static str = "maintenance-success";
+pub struct LastRefresh {
+    at: i64,
+    outcome: Outcome,
+}
+#[derive(Serialize, Deserialize)]
+enum Outcome {
+    /// Its PR holds what it changed.
+    Published,
+    /// It changed nothing.
+    Current,
+    /// It was refused, as when a release was inside its wait.
+    Refused(String),
+}
+impl LastRefresh {
+    pub fn at(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(self.at, 0)
+    }
+}
+impl State for LastRefresh {
+    const NAMESPACE: &'static str = "last-refresh";
     const VERSION: u32 = 1;
     type Scope = patchula_cache::RepositoryScope;
 }
-/// The scope [`MaintenanceSuccess`] is kept under.
+/// The scope [`LastRefresh`] is kept under.
 pub fn refresh_scope(repo: &str) -> patchula_cache::RepositoryScope {
     crate::repository_scope(repo)
 }
-pub async fn defer_completed_refresh(
-    cache: &patchula_cache::Cache,
-    plan: &mut Plan,
-    config: &Config,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    use chrono::Datelike;
-    if !plan.is_maintenance() || plan.action().status != BranchStatus::Planned {
-        return Ok(());
-    }
-    if let Some(last) = cache
-        .state::<MaintenanceSuccess>(&refresh_scope(&plan.action().repository))
-        .await?
-        && let Some(last) = chrono::DateTime::<chrono::Utc>::from_timestamp(last.0, 0)
-        && (last.iso_week() == now.iso_week()
-            || now - last < chrono::Duration::hours(i64::from(config.lockfiles.wait_hours)))
-    {
-        plan.hold(Hold::MaintenanceDone);
-    }
-    Ok(())
-}
+/// Record the refresh a run came to an answer on. One restored from its
+/// receipt is an earlier run's.
 pub async fn record_refresh(
     cache: &patchula_cache::Cache,
     plans: &[Plan],
     actions: &[patchula_report::PullRequestAction],
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
 ) -> Result<(), Error> {
     for plan in plans
         .iter()
-        .filter(|p| p.is_maintenance() && p.lockfiles_ready())
+        .filter(|p| p.is_maintenance() && p.restored_pr().is_none())
     {
-        if plan.held(&Hold::LockfilesCurrent)
-            || actions.iter().any(|a| {
-                a.branch == plan.action().branch && crate::pull_requests::pr_published(a.status)
-            })
-        {
-            cache
-                .set_state(
-                    &refresh_scope(&plan.action().repository),
-                    &MaintenanceSuccess(now.timestamp()),
-                )
-                .await?;
-        }
+        let published = || {
+            plan.lockfiles_ready()
+                && actions.iter().any(|a| {
+                    a.branch == plan.action().branch && crate::pull_requests::pr_published(a.status)
+                })
+        };
+        let outcome = if let Some(reason) = plan.refusal() {
+            Outcome::Refused(reason.to_owned())
+        } else if plan.held(&Hold::LockfilesCurrent) {
+            Outcome::Current
+        } else if published() {
+            Outcome::Published
+        } else {
+            continue;
+        };
+        let last = LastRefresh {
+            at: now.timestamp(),
+            outcome,
+        };
+        cache
+            .set_state(&refresh_scope(&plan.action().repository), &last)
+            .await?;
     }
     Ok(())
 }

@@ -73,12 +73,12 @@ pub(crate) fn recheck_hashed(recheck: Recheck) -> &'static str {
     }
 }
 /// Whether the Count should merge this plan itself once its checks pass:
-/// never while a lockfile is pending; maintenance plans follow the default
+/// never while a lockfile is pending; a lockfile refresh follows its own
 /// policy, and every other plan merges only when all its changes opt in.
-pub fn merge_requested(plan: &Plan, policy: &patchula_config::Policy) -> bool {
+pub fn merge_requested(plan: &Plan) -> bool {
     !plan.action().lockfile_pending
-        && if plan.is_maintenance() {
-            policy.merge
+        && if let Some(upkeep) = plan.upkeep() {
+            upkeep.merge
         } else {
             !plan.changes().is_empty() && plan.changes().iter().all(|c| c.merge)
         }
@@ -649,8 +649,6 @@ pub struct Lifecycle {
     /// The inventory's merge settings, which the engine sets once the
     /// lifecycle is prepared.
     merge_settings: Option<crate::automerge::Settings>,
-    maintenance_policy: patchula_config::Policy,
-    maintenance_group: String,
     branch_permits: BTreeMap<String, BTreeSet<String>>,
     /// Update keys now carried by the batch PR; their PRs close as batched.
     batched: BTreeSet<String>,
@@ -841,8 +839,6 @@ impl Lifecycle {
             unsettled: BTreeSet::new(),
             recheck,
             merge_settings: None,
-            maintenance_policy: config.defaults.clone(),
-            maintenance_group: config.lockfiles.group.clone(),
             branch_permits: controls.branch_permits.clone(),
             batched: controls.batched.clone(),
             server: None,
@@ -1642,11 +1638,9 @@ impl Lifecycle {
             .iter()
             .flat_map(|c| c.labels.iter().cloned())
             .chain(
-                plan.is_maintenance()
-                    .then_some(&self.maintenance_policy.labels)
+                plan.upkeep()
                     .into_iter()
-                    .flatten()
-                    .cloned(),
+                    .flat_map(|upkeep| upkeep.labels.iter().cloned()),
             )
             .collect();
         let existing: BTreeSet<_> = pr.pr.labels.iter().map(|l| l.name.clone()).collect();
@@ -1660,7 +1654,7 @@ impl Lifecycle {
                 .await?;
             pr.set_labels(labels);
         }
-        let merge = merge_requested(plan, &self.maintenance_policy);
+        let merge = merge_requested(plan);
         let enabled = pr.pr.auto_merge.is_some();
         let mut native = enabled;
         if merge && !enabled {
@@ -1727,7 +1721,6 @@ impl Lifecycle {
             recheck: self.recheck,
             server: self.server.as_deref(),
             branch_permits: &self.branch_permits,
-            maintenance_group: &self.maintenance_group,
         }
     }
     /// The body a plan's PR carries: the one it has, when nothing it
@@ -1862,37 +1855,28 @@ mod merge_tests {
         }
     }
 
-    /// Maintenance follows the repository's merge policy alone; other plans
-    /// merge only when every change opts in, and never with a lockfile pending.
+    /// A plan merges only when every change opts in, and never with a
+    /// lockfile pending.
     #[test]
     fn merge_requests_follow_policy_opt_ins_and_lockfile_readiness() {
-        let mut config = patchula_config::defaults().unwrap();
-        let plan = crate::plan::testing::Draft::new(action("patchula/mise"))
-            .maintenance()
-            .build();
-        config.defaults.merge = true;
-        assert!(merge_requested(&plan, &config.defaults));
-        config.defaults.merge = false;
-        assert!(!merge_requested(&plan, &config.defaults));
+        let plan = crate::plan::testing::Draft::new(action("patchula/mise")).build();
         // An ordinary plan merges only when every change asks for it.
-        let plan = crate::plan::testing::Draft::from(plan).update().build();
-        config.defaults.merge = true;
-        assert!(!merge_requested(&plan, &config.defaults));
+        assert!(!merge_requested(&plan));
         let plan = crate::plan::testing::Draft::from(plan)
             .changes(vec![change(true)])
             .build();
-        assert!(merge_requested(&plan, &config.defaults));
+        assert!(merge_requested(&plan));
         let plan = crate::plan::testing::Draft::from(plan)
             .change(change(false))
             .build();
-        assert!(!merge_requested(&plan, &config.defaults));
+        assert!(!merge_requested(&plan));
         // A pending lockfile never merges, policy or opt-ins regardless.
         let mut pending_action = action("patchula/b");
         pending_action.lockfile_pending = true;
         let pending = crate::plan::testing::Draft::new(pending_action)
-            .maintenance()
+            .changes(vec![change(true)])
             .build();
-        assert!(!merge_requested(&pending, &config.defaults));
+        assert!(!merge_requested(&pending));
     }
 }
 

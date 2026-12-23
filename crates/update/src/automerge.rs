@@ -505,9 +505,7 @@ pub async fn reconcile(
 ) -> Vec<PullRequestAction> {
     let mut actions = Vec::new();
     for plan in plans.iter_mut() {
-        if !merge_requested(plan, &config.defaults)
-            || plan.action().status != BranchStatus::Unchanged
-        {
+        if !merge_requested(plan) || plan.action().status != BranchStatus::Unchanged {
             continue;
         }
         let Some(pr) = plan.restored_pr_mut() else {

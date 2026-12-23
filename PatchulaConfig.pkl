@@ -54,7 +54,11 @@ typealias Source =
     | "packagist"
     | "nix"
     | "pkl"
-typealias Update = "major" | "minor" | "patch" | "digest" | "pin"
+/// `lockfile` is the shared PR that refreshes committed lockfiles within the
+/// ranges their manifests declare. It names no package, so only rules without
+/// `packages`, `dependencies`, `sources`, `kinds` or `current` apply to it, and
+/// `files` matches the lockfile's path.
+typealias Update = "major" | "minor" | "patch" | "lockfile" | "digest" | "pin"
 typealias VersionPolicy = "exact" | "preserve" | "widen"
 typealias ToolingWarning =
   "merge-without-ci" | "merge-without-required-checks" | "security-merge-without-delivery"
@@ -153,7 +157,8 @@ class Policy {
   permitted: String? = null
   /// Minimum release age when the source reports a date. Current pins are retained.
   waitHours: Int = 24
-  /// An empty window list means updates may be proposed at any time.
+  /// An empty window list means updates may be proposed at any time, and
+  /// `lockfile` updates once a day.
   windows: Listing<Window> = new {}
 }
 
@@ -233,9 +238,6 @@ class PullRequests {
 }
 
 class Lockfiles {
-  refresh: Boolean = false
-  waitHours: Int = 0
-  group: String = "lockfile refresh"
   /// Engine that regenerates npm lockfiles: aube by default, or native npm.
   /// pnpm and Yarn lockfiles always use aube and Yarn respectively.
   npmEngine: "aube" | "npm" = "aube"

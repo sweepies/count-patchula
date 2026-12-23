@@ -2,9 +2,7 @@ use super::*;
 use patchula_http::{Exchange, Transport};
 use patchula_process::{CommandSpec, Failure};
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository, Update};
-use patchula_update::maintenance::{
-    MaintenanceSuccess, maintenance, record_refresh, refresh_scope,
-};
+use patchula_update::maintenance::{LastRefresh, maintenance, record_refresh, refresh_scope};
 use patchula_update::testing::Draft;
 use patchula_update::{Hold, Plan, Snapshot, blob_sha};
 use std::{future::Future, pin::Pin, sync::Mutex};
@@ -717,7 +715,7 @@ fn config_with(lockfiles: &str) -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            format!("amends \"PatchulaConfig.pkl\"\nlockfiles {{ refresh = true; {lockfiles} }}\n"),
+            format!("amends \"PatchulaConfig.pkl\"\nlockfiles {{ {lockfiles} }}\n"),
         )]),
     )
     .unwrap()
@@ -828,7 +826,14 @@ fn refresh(
     snapshot: &Snapshot,
 ) -> Result<Option<Plan>, patchula_update::PlanError> {
     let planning = patchula_update::Planning::new(config, &[], snapshot)?;
-    maintenance(&repo(), &planning, None, monday())
+    maintenance(
+        &repo(),
+        &planning,
+        None,
+        monday(),
+        None,
+        &Default::default(),
+    )
 }
 
 fn monday() -> chrono::DateTime<chrono::Utc> {
@@ -2308,6 +2313,8 @@ async fn real_git_cache_is_reused_and_fetches_new_bases_incrementally_offline() 
             &patchula_update::Planning::new(&config, &[], &snapshot).unwrap(),
             None,
             monday(),
+            None,
+            &Default::default(),
         )
         .unwrap()
         .unwrap();
@@ -4234,6 +4241,8 @@ async fn mise_lock_maintenance_leaves_a_redirected_tool_as_locked() {
         .unwrap(),
         None,
         monday(),
+        None,
+        &Default::default(),
     )
     .unwrap()
     .unwrap();
@@ -4552,7 +4561,7 @@ async fn lock_tools_file(
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
         )]),
     )
     .unwrap();
@@ -4629,7 +4638,7 @@ async fn mise_lock_maintenance_relocks_a_tool_list_and_keeps_undeclared_entries(
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
         )]),
     )
     .unwrap();
@@ -4687,7 +4696,7 @@ async fn mise_lock_maintenance_holds_a_lock_beside_a_linked_tool_list() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"crates/x/defaults.toml\" } } }\n".into(),
         )]),
     )
     .unwrap();
@@ -4725,7 +4734,7 @@ async fn mise_lock_maintenance_reads_included_task_files_in_subfolders() {
             "/repo/patchula.pkl",
             BTreeMap::from([(
                 "/repo/patchula.pkl".into(),
-                "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true }\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"tasks/*.toml\" } } }\n".into(),
+                "amends \"PatchulaConfig.pkl\"\nfiles { new FileSet { manager = \"mise\"; paths { \"**/mise.toml\"; \"tasks/*.toml\" } } }\n".into(),
             )]),
         )
         .unwrap(),
@@ -9708,7 +9717,7 @@ async fn go_gets_private_hosts_through_netrc_and_tidies() {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nlockfiles { refresh = true; }".into(),
+            "amends \"PatchulaConfig.pkl\"\n".into(),
         )]),
     )
     .unwrap();
@@ -10493,11 +10502,11 @@ async fn a_finished_maintenance_write_records_its_run() {
     }];
     record_refresh(&cache, &[p], &actions, now).await.unwrap();
     let state = cache
-        .state::<MaintenanceSuccess>(&refresh_scope("demo/app"))
+        .state::<LastRefresh>(&refresh_scope("demo/app"))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(state.0, now.timestamp());
+    assert_eq!(state.at().unwrap().timestamp(), now.timestamp());
 }
 
 /// A run whose installation token cannot be fetched fails before any tool.
@@ -12907,7 +12916,7 @@ fn a_refused_lock_holds_the_update_instead_of_failing_it() {
     p.lockfiles_failed(contract::Failure::Refused("uv.lock is refused".into()));
     assert_eq!(p.action().status, BranchStatus::Skipped);
     assert_eq!(p.action().reason.as_deref(), Some("uv.lock is refused"));
-    assert!(p.held(&Hold::Blocked("uv.lock is refused".into())));
+    assert!(p.held(&Hold::Refused("uv.lock is refused".into())));
 }
 
 /// uv builds a workspace's own package whenever its metadata is dynamic,

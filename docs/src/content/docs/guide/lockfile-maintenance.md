@@ -1,29 +1,75 @@
 ---
-title: "Lockfile maintenance"
-description: "Schedule a weekly refresh of committed lockfiles within existing version ranges."
+title: "Lockfile updates"
+description: "One pull request a day that refreshes committed lockfiles within the ranges their manifests declare."
 ---
 
-The Count uses one `patchula/lock-file-maintenance` branch to refresh
-committed locks within the manifests' ranges.
+Once a day, the Count refreshes a repository's committed lockfiles within the
+ranges their manifests declare. It is on by default. All of them share one PR,
+on the `patchula/lock-file-maintenance` branch, which also moves the packages
+only a lockfile names.
 
-Add this block to `patchula.pkl` to enable weekly maintenance with a minimum of seven days between successful refreshes.
+A refresh is the `lockfile` update type, so
+[rules](/guide/rules/) decide the rest. This one merges the PR once its checks
+pass and refreshes on Mondays instead of daily:
 
 ```pkl
-lockfiles {
-  refresh = true
-  waitHours = 168
+rules {
+  new Rule {
+    select { updates { "lockfile" } }
+    apply {
+      merge = true
+      windows { new Window { cron { "0 3 * * 1" } } }
+    }
+  }
 }
 ```
 
-| Setting | Effect |
-|---|---|
-| `refresh = true` | Enable at most one refresh per ISO week |
-| `waitHours` | Minimum time since the last successful refresh |
-| Update windows | Replace the default Monday 00:00–04:00 UTC window |
+To turn it off, set `active = false` in such a rule. Add `managers` to turn it
+off for one manager's lockfiles:
 
-The first run after a scheduled time picks up the refresh. Failed attempts
-don't count as completed refreshes. Closing the PR allows another next week.
-An [unsupported lock](/troubleshooting/lockfiles/#what-is-refused) can hold maintenance.
+```pkl
+select { updates { "lockfile" }; managers { "cargo" } }
+```
+
+## Which rules apply
+
+A refresh names no package, so a rule that selects `packages`, `dependencies`,
+`sources`, `kinds` or `current` never applies to it, and `files` matches the
+lockfile's path. Rules without `updates` apply to it like any other update.
+An `ignore` entry or `permitted` filter does not hold a package back either:
+narrow the range in its manifest instead.
+
+Since the lockfiles share a PR, it combines what the rules say about each:
+
+| Field | Effect |
+|---|---|
+| `active` | `false` leaves that lockfile alone |
+| `merge` | the PR merges when every lockfile's rules allow it |
+| `labels` | the PR gets all of them |
+| `windows` | the refresh waits until each lockfile's windows have opened since the last one |
+| `waitHours` | [each lockfile's own wait](#the-release-age-wait) |
+| `commitPrefix` | the first lockfile's |
+
+`group`, `versions`, `digest`, `channel`, `releaseNotes` and `bodyNotes` have
+no effect.
+
+npm, Yarn, pnpm and Bun lockfiles in one directory are refreshed together, so
+a rule that selects one of them applies to all of them.
+
+## When it runs
+
+The first run of a UTC day, or the first after a window opens, does the
+refresh. There is at most one a day. Later runs keep the open PR as it is, and
+rebuild it only when the base branch changes one of its lockfiles, or on every
+base change with `rebase = "behind"`. The PR closes when the base branch
+already has what it changes.
+
+A failed tool is tried again on the next run. A refusal, such as an
+[unsupported lock](/troubleshooting/lockfiles/#what-is-refused) or a release
+[inside its wait](#the-release-age-wait), stands until the next refresh. If you
+close the PR, the next refresh opens another.
+
+## What some tools do
 
 - **GitHub Actions** [relocks moved refs](/ecosystems/github-actions/#refreshing-moved-refs) without
   a release-age wait. If this fails while other locks change, the PR keeps
@@ -36,8 +82,9 @@ An [unsupported lock](/troubleshooting/lockfiles/#what-is-refused) can hold main
 A refresh moves packages no update names, so it follows the
 [release-age wait](/guide/lookup-policy/#the-release-age-wait) too. Each
 lockfile waits the longest `waitHours` your rules give the repository's
-dependencies in its ecosystem, in any update class. If a rule cannot be
-evaluated, the error names the dependency and holds the refresh.
+dependencies in its ecosystem for a `lockfile` update. Here, rules that select
+packages count too. If a rule cannot be evaluated, the error names the
+dependency and holds the refresh.
 
 The Count tells each package manager that has such a setting to skip newer
 releases:

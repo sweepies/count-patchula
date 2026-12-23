@@ -194,18 +194,6 @@ impl Config {
             || self.rules.iter().any(|rule| rule.apply.merge == Some(true))
             || self.prs.batch_merge
     }
-    /// The windows lockfile maintenance runs in: `defaults.windows`, or Monday
-    /// 00:00 to 04:00 UTC when the repository sets none.
-    pub fn maintenance_windows(&self) -> Vec<Window> {
-        if self.defaults.windows.is_empty() {
-            vec![Window {
-                cron: vec!["* 0-3 * * 1".into()],
-                zone: "UTC".into(),
-            }]
-        } else {
-            self.defaults.windows.clone()
-        }
-    }
 }
 
 /// A repository's config file, relative to its root.

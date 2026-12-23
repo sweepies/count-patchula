@@ -1103,6 +1103,8 @@ impl<'a> Scan<'a> {
                     .filter(|kind| {
                         let effective = match kind {
                             Update::Digest => &digest,
+                            // No lookup proposes a refresh of a whole lockfile.
+                            Update::Lockfile => return false,
                             Update::Major | Update::Minor | Update::Patch | Update::Pin => {
                                 &policies
                                     .iter()

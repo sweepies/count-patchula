@@ -375,7 +375,7 @@ impl Engine {
                 UpdateKind::Major => 0,
                 UpdateKind::Minor => 1,
                 UpdateKind::Patch => 2,
-                UpdateKind::Digest | UpdateKind::Pin => 3,
+                UpdateKind::Lockfile | UpdateKind::Digest | UpdateKind::Pin => 3,
             };
             if let Some(available) = proposals
                 .iter()

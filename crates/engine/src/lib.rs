@@ -232,9 +232,15 @@ struct Work {
     /// PR's `created_at` plus the hour — set by the write path for
     /// [`Engine::record_quiet`]'s `next_due`.
     per_hour_due: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the repository's lockfiles can next be refreshed, set by the
+    /// write path for the same `next_due`.
+    refresh_due: Option<chrono::DateTime<chrono::Utc>>,
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
+    /// The SHA of the tree the repository was scanned at; `None` when it was
+    /// not read from GitHub.
+    tree: Option<String>,
     /// A local directory rather than a GitHub repository.
     local: bool,
     /// What the lookup read for the repository, when the run built its
@@ -312,7 +318,9 @@ impl Work {
             controls: patchula_update::dashboard::Controls::default(),
             lookup_hash: String::new(),
             per_hour_due: None,
+            refresh_due: None,
             private: None,
+            tree: None,
             inputs: None,
             local: false,
             reused: BTreeMap::new(),
@@ -1371,6 +1379,7 @@ impl Engine {
             )
             .await?;
         work.private = head.private;
+        work.tree = Some(head.tree);
         Ok(work)
     }
     /// A repository read from disk: the same config discovery, file selection
@@ -1876,7 +1885,8 @@ mod tests {
             Some(projected)
         );
         let branches = &dry.actions.unwrap().branches;
-        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert_eq!(branches.len(), 2, "{branches:?}");
+        assert_eq!(branches[1].branch, "patchula/lock-file-maintenance");
         assert_eq!(branches[0].files[0].path, "package.json");
         assert!(
             branches[0].files[0]

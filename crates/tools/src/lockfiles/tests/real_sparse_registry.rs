@@ -1169,6 +1169,8 @@ async fn real_cargo_maintenance_holds_inside_the_jobs_wait() {
             .unwrap(),
         None,
         monday(),
+        None,
+        &Default::default(),
     )
     .unwrap()
     .unwrap();

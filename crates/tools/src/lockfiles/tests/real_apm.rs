@@ -149,9 +149,16 @@ fn refresh_at(commit: &str, config: &Config, snapshot: &Snapshot) -> Plan {
         ..repo()
     };
     let planning = patchula_update::Planning::new(config, &[], snapshot).unwrap();
-    maintenance(&repository, &planning, None, monday())
-        .unwrap()
-        .unwrap()
+    maintenance(
+        &repository,
+        &planning,
+        None,
+        monday(),
+        None,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap()
 }
 
 /// Run lockfile maintenance over `files`, with `links` committed beside

@@ -40,7 +40,7 @@ pub fn kind_colour(kind: UpdateKind) -> Colour {
         UpdateKind::Major => ERROR,
         UpdateKind::Minor => WARNING,
         UpdateKind::Patch => SUCCESS,
-        UpdateKind::Digest | UpdateKind::Pin => ACCENT_DIM,
+        UpdateKind::Lockfile | UpdateKind::Digest | UpdateKind::Pin => ACCENT_DIM,
     }
 }
 

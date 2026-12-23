@@ -417,14 +417,13 @@ pub(super) fn hash(repo: &mut Repository) -> Result<String> {
 
 /// The earliest instant time alone can change this repository's answer: a
 /// held-back release's eligibility, the next schedule-window time, an
-/// update's merge-age gate, a completed lockfile refresh's defer or a
+/// update's merge-age gate, the next lockfile refresh or a
 /// `prs.perHour` hold's counted PRs ageing out. `None` means the run saw
 /// nothing time-dependent; an input that cannot be computed makes the
 /// answer `Some(now)` — the repository always runs.
 fn next_due(
     repo: &Repository,
-    config: &Config,
-    maintenance_success: Option<i64>,
+    refresh_due: Option<DateTime<Utc>>,
     per_hour_due: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
@@ -476,47 +475,21 @@ fn next_due(
             }
         }
     }
-    // Every window a plan consults opens at its next cron time: proposed
-    // updates carry their effective policy's, and a refresh-enabled
-    // repository's lockfile maintenance consults `maintenance_windows`.
-    let maintenance_windows = config
-        .lockfiles
-        .refresh
-        .then(|| config.maintenance_windows());
+    // Every window a proposed update's effective policy carries opens at its
+    // next cron time.
     for window in repo
         .package_files
         .iter()
         .flat_map(|file| &file.dependencies)
         .flat_map(|dep| &dep.updates)
         .flat_map(|update| update.policy.iter().flat_map(|policy| &policy.windows))
-        .chain(maintenance_windows.iter().flatten())
     {
         if let Some(instant) = patchula_config::window_after(window, now) {
             fold!(instant);
         }
     }
-    // A completed refresh stays deferred until both its week has ended and
-    // its wait has elapsed, so it can next matter at the later of the two.
-    if config.lockfiles.refresh
-        && let Some(last) =
-            maintenance_success.and_then(|last| chrono::DateTime::<Utc>::from_timestamp(last, 0))
-    {
-        let Some(week_end) = last
-            .date_naive()
-            .week(chrono::Weekday::Mon)
-            .first_day()
-            .checked_add_days(chrono::Days::new(7))
-            .and_then(|monday| monday.and_hms_opt(0, 0, 0))
-            .map(|start| start.and_utc())
-        else {
-            return Some(now);
-        };
-        let Some(waited) = last.checked_add_signed(chrono::Duration::hours(i64::from(
-            config.lockfiles.wait_hours,
-        ))) else {
-            return Some(now);
-        };
-        fold!(week_end.max(waited));
+    if let Some(instant) = refresh_due {
+        fold!(instant);
     }
     // A `prs.perHour` hold frees as the PRs its count covered leave the
     // hour window; the write path records the earliest such instant.
@@ -1100,30 +1073,12 @@ impl Engine {
             {
                 Answer::Unconfigured
             }
-            (Some(config), Status::Complete) if !work.lookup_hash.is_empty() => {
-                let maintenance_success = if config.lockfiles.refresh {
-                    self.cache
-                        .state::<patchula_update::maintenance::MaintenanceSuccess>(
-                            &patchula_update::maintenance::refresh_scope(repo),
-                        )
-                        .await?
-                        .map(|success| success.0)
-                } else {
-                    None
-                };
-                Answer::Configured {
-                    report_hash: work.lookup_hash.clone(),
-                    inputs: self.standing_inputs(work),
-                    next_due: next_due(
-                        &work.report,
-                        config,
-                        maintenance_success,
-                        work.per_hour_due,
-                        now,
-                    )
+            (Some(_), Status::Complete) if !work.lookup_hash.is_empty() => Answer::Configured {
+                report_hash: work.lookup_hash.clone(),
+                inputs: self.standing_inputs(work),
+                next_due: next_due(&work.report, work.refresh_due, work.per_hour_due, now)
                     .map(|instant| instant.timestamp_millis()),
-                }
-            }
+            },
             _ => return self.clear_quiet(repo).await,
         };
         self.cache

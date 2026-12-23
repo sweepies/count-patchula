@@ -170,12 +170,12 @@ pub struct Plan {
 /// What a plan's pull request carries, fixed at construction: one update, a
 /// lockfile refresh, or the ticked updates the batch PR collects.
 #[derive(Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     /// An update plan.
     Update,
     /// A lockfile-maintenance plan: it refreshes locks rather than
     /// declarations.
-    Maintenance,
+    Maintenance(crate::maintenance::Upkeep),
     /// The batch PR's plan, carrying its items.
     Batch(Vec<crate::batch::Item>),
 }
@@ -199,11 +199,8 @@ pub enum Hold {
     ClosedByOwner,
     /// A lockfile refresh that found nothing to change.
     LockfilesCurrent,
-    /// Lockfile maintenance outside its schedule.
-    MaintenanceWindow,
-    /// Lockfile maintenance already ran this week, or waits for
-    /// `lockfiles.waitHours`.
-    MaintenanceDone,
+    /// The lockfile tools ran and refused the result.
+    Refused(String),
     /// It cannot be written as it stands.
     Blocked(String),
 }
@@ -220,11 +217,7 @@ impl Hold {
                 "closed-by-owner: this update was manually closed; waiting for a newer target"
             }
             Self::LockfilesCurrent => "lockfiles already current",
-            Self::MaintenanceWindow => "outside lockfile maintenance window",
-            Self::MaintenanceDone => {
-                "maintenance already completed this week or waiting for lockfiles.waitHours"
-            }
-            Self::Blocked(reason) => reason,
+            Self::Refused(reason) | Self::Blocked(reason) => reason,
         }
     }
     /// Whether a dashboard tick to create the update anyway lifts it.
@@ -234,12 +227,8 @@ impl Hold {
     fn rank(&self) -> u8 {
         match self {
             Self::Window | Self::Concurrent | Self::PerHour => 0,
-            Self::WaitingForBatch
-            | Self::ClosedByOwner
-            | Self::LockfilesCurrent
-            | Self::MaintenanceWindow
-            | Self::MaintenanceDone => 1,
-            Self::Blocked(_) => 2,
+            Self::WaitingForBatch | Self::ClosedByOwner | Self::LockfilesCurrent => 1,
+            Self::Refused(_) | Self::Blocked(_) => 2,
             // The batch PR carries it and its own PR closes as batched, whatever
             // else would have held it.
             Self::Batched => 3,
@@ -272,15 +261,16 @@ impl Plan {
             taken_back: None,
         }
     }
-    /// The lockfile-maintenance plan: the refresh `jobs` its run owes and
-    /// the fingerprint the week's schedule produced for them.
+    /// The lockfile-maintenance plan: the refresh `jobs` its run owes, their
+    /// fingerprint and the policy its PR follows.
     pub(crate) fn maintenance(
         action: BranchAction,
         jobs: Vec<contract::Job>,
         fingerprint: String,
+        upkeep: crate::maintenance::Upkeep,
     ) -> Self {
         Self {
-            kind: Kind::Maintenance,
+            kind: Kind::Maintenance(upkeep),
             identity: maintenance_identity(),
             fingerprint: fingerprint.clone(),
             // The tools always run for maintenance, even with no jobs.
@@ -378,7 +368,21 @@ impl Plan {
     }
     /// A lockfile-maintenance plan refreshes locks rather than declarations.
     pub fn is_maintenance(&self) -> bool {
-        matches!(self.kind, Kind::Maintenance)
+        self.upkeep().is_some()
+    }
+    /// The policy a lockfile-maintenance plan's PR follows.
+    pub(crate) fn upkeep(&self) -> Option<&crate::maintenance::Upkeep> {
+        match &self.kind {
+            Kind::Maintenance(upkeep) => Some(upkeep),
+            Kind::Update | Kind::Batch(_) => None,
+        }
+    }
+    /// The base branch's blob at each path, for a refresh to tell whether
+    /// the base changed what it wrote over.
+    pub fn read_base(&mut self, blobs: std::collections::HashMap<String, String>) {
+        if let Kind::Maintenance(upkeep) = &mut self.kind {
+            upkeep.base = Some(blobs);
+        }
     }
     /// The batch PR's items; `None` for every other plan.
     pub fn batch_items(&self) -> Option<&[crate::batch::Item]> {
@@ -441,8 +445,10 @@ impl Plan {
     /// a closed update stays closed after a rebase, policy wording change or
     /// new occurrence.
     pub fn update_key(&self) -> String {
-        if self.is_maintenance() {
-            return hash(format!("maintenance:{}", self.input_fingerprint).as_bytes());
+        if let Some(upkeep) = self.upkeep() {
+            return hash(
+                format!("maintenance:{}:{}", upkeep.period, self.input_fingerprint).as_bytes(),
+            );
         }
         update_key(&self.action.branch, &self.changes)
     }
@@ -471,6 +477,13 @@ impl Plan {
     /// Whether `hold` is what holds the plan.
     pub fn held(&self, hold: &Hold) -> bool {
         self.hold.as_ref() == Some(hold)
+    }
+    /// Why the lockfile tools refused the result, if they did.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        match &self.hold {
+            Some(Hold::Refused(reason)) => Some(reason),
+            _ => None,
+        }
     }
     /// Whether a dashboard tick to create the update anyway lifts the hold.
     pub fn overridable(&self) -> bool {
@@ -541,7 +554,7 @@ impl Plan {
     /// until the repository changes, and nothing is written.
     pub fn lockfiles_failed(&mut self, error: contract::Failure) {
         if let contract::Failure::Refused(reason) = error {
-            self.hold(Hold::Blocked(reason));
+            self.hold(Hold::Refused(reason));
             return;
         }
         self.action.status = BranchStatus::Error;
@@ -948,6 +961,7 @@ fn each_branch<'a, T>(
                     let track = |u: &Update| match u.update_type {
                         UpdateKind::Pin => "pin",
                         UpdateKind::Major => "major",
+                        UpdateKind::Lockfile => "lockfile",
                         UpdateKind::Minor | UpdateKind::Patch | UpdateKind::Digest => "non-major",
                     };
                     let best = reported
@@ -2455,7 +2469,7 @@ mod tests {
     use patchula_words::{DependencyKind, Manager, Scheme};
 
     /// A restored plan owes no lockfile work, so a restored maintenance plan
-    /// is ready and `record_refresh` counts it.
+    /// is ready.
     #[test]
     fn a_restored_maintenance_plan_is_ready() {
         let mut plan = Plan::maintenance(
@@ -2474,6 +2488,7 @@ mod tests {
             },
             Vec::new(),
             "fingerprint".into(),
+            Default::default(),
         );
         assert!(!plan.lockfiles_ready());
         let pr = crate::pull_requests::Tracked::from(
