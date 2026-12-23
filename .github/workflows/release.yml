@@ -48,30 +48,28 @@ env:
   MISE_LOCKED: "1"
 
 jobs:
+  # One job per target, so the targets build side by side, each on a host that
+  # runs its binary to generate the man page and completions. The image uses the
+  # Linux archives and is built without waiting for the Mac, whose runners can
+  # take many minutes to start.
   build:
     name: Build (${{ matrix.platform }})
     strategy:
       fail-fast: true
       matrix:
-        # One job per target, so the targets build side by side, each on a
-        # host that runs its binary to generate the man page and completions.
-        # Intel Macs are not supported. A pull request only builds the Linux
-        # archives, which the image uses.
-        include: >-
-          ${{ fromJSON(github.event_name == 'push' && '[
-            {"platform": "linux-x64-musl", "target": "x86_64-unknown-linux-musl", "runner": "ubuntu-latest"},
-            {"platform": "linux-arm64-musl", "target": "aarch64-unknown-linux-musl", "runner": "ubuntu-24.04-arm"},
-            {"platform": "darwin-arm64", "target": "aarch64-apple-darwin", "runner": "macos-26"}
-          ]' || '[
-            {"platform": "linux-x64-musl", "target": "x86_64-unknown-linux-musl", "runner": "ubuntu-latest"},
-            {"platform": "linux-arm64-musl", "target": "aarch64-unknown-linux-musl", "runner": "ubuntu-24.04-arm"}
-          ]') }}
+        include:
+          - platform: linux-x64-musl
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - platform: linux-arm64-musl
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    env:
+    env: &build-env
       # Only what release:package uses, not the workspace's lint and test tools.
       MISE_ENABLE_TOOLS: rust,mr-boxington,zig,nu,usage
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -80,8 +78,18 @@ jobs:
         if: github.event_name == 'push'
         run: mise run release:check-tag "$GITHUB_REF_NAME"
       - name: Package
+        if: github.event_name == 'push'
         env:
           TARGET: ${{ matrix.target }}
+        run: mise run release:package "$TARGET"
+      # A pull request's archives are only checked, never shipped, so they skip
+      # the optimization across crates that takes most of a release build.
+      - name: Package without link-time optimization
+        if: github.event_name == 'pull_request'
+        env:
+          TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: mise run release:package "$TARGET"
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -89,34 +97,64 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
+  # Intel Macs are not supported. A pull request only builds the Linux archives.
+  build-macos:
+    name: Build (${{ matrix.platform }})
+    if: github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            target: aarch64-apple-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env: *build-env
+    steps: *build-steps
+
   smoke:
     name: Smoke test (${{ matrix.platform }})
     needs: build
     strategy:
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'push' && '["linux-x64-musl", "linux-arm64-musl", "darwin-arm64"]' || '["linux-x64-musl", "linux-arm64-musl"]') }}
-    runs-on: >-
-      ${{ fromJSON('{"linux-x64-musl": "ubuntu-latest", "linux-arm64-musl": "ubuntu-24.04-arm", "darwin-arm64": "macos-26"}')[matrix.platform] }}
+        include:
+          - platform: linux-x64-musl
+            runner: ubuntu-latest
+          - platform: linux-arm64-musl
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
-    env:
+    env: &smoke-env
       # Only the task runner, not the workspace toolchains.
       MISE_ENABLE_TOOLS: nu
-    steps:
+    steps: &smoke-steps
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          pattern: dist-*
+          name: dist-${{ matrix.platform }}
           path: dist
-          merge-multiple: true
       - uses: $/.github/actions/mise
       - name: Run the binary
         env:
           PLATFORM: ${{ matrix.platform }}
         run: mise run release:smoke "$PLATFORM"
 
-  # Both platforms are built and smoke-tested before anything is pushed, and
+  smoke-macos:
+    name: Smoke test (${{ matrix.platform }})
+    needs: build-macos
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env: *smoke-env
+    steps: *smoke-steps
+
+  # Both Linux platforms are built and smoke-tested before the image is, and
   # the push must publish the very index that ran. Nothing runs under
   # emulation except melange's two copy steps and the arm64 image's quick
   # checks. This job runs a pull request's code, so it holds no write
@@ -175,7 +213,8 @@ jobs:
 
   image-publish:
     name: Publish the container image
-    needs: image
+    # Nothing is published until every platform's binary has run.
+    needs: [image, smoke-macos]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -229,7 +268,7 @@ jobs:
 
   release:
     name: Publish
-    needs: [smoke, image-publish]
+    needs: image-publish
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
