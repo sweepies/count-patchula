@@ -1849,7 +1849,7 @@ mod tests {
                 .collect();
             patchula_update::plan_controls(
                 &work.report,
-                work.config.as_ref().unwrap(),
+                work.evaluator.as_ref().unwrap(),
                 &dependencies,
                 &work.snapshot,
                 false,

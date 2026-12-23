@@ -76,7 +76,7 @@ A minimal config inherits the [schema defaults](/reference/configuration/).
 | Setting | Default behavior |
 |---|---|
 | Discovery | All managers use their built-in file patterns. |
-| [Versions](/guide/versioning/#version-policies) | Pin exactly. Cargo, pyproject, Bundler and Composer keep ranges and move the lock for in-range releases. |
+| [Versions](/guide/versioning/#version-policies) | Pin exactly. Cargo, pyproject, Bundler and Composer keep ranges, and the [daily lockfile PR](/guide/lockfile-maintenance/) moves the lock for in-range releases. |
 | Digests | Pin actions (`actionDigests`), images and OCI charts (`imageDigests`). |
 | [Release age](/guide/lookup-policy/) | Wait 24 hours for dated releases. |
 | [Branches](/guide/pull-requests/) | Use `patchula/` and rebase on conflicts. Updates usually get separate PRs. Pins and [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) can share branches. |

@@ -50,9 +50,11 @@ versioning, so npm and Cargo ranges keep their own meanings, and a versioning
 scheme without ranges, such as loose tags, rejects the filter. Manager, source,
 update and kind values are closed lists, so a typo is an error.
 
-Both adding a version pin and adding a digest count as `pin`. `lockfile` is the
-daily refresh of the lockfiles, which
-[only some selectors match](/guide/lockfile-maintenance/#which-rules-apply).
+Both adding a version pin and adding a digest count as `pin`. `lockfile` is
+the daily refresh of the lockfiles, which
+[only some selectors match](/guide/lockfile-maintenance/#which-rules-apply),
+and a release a declared range already allows, whatever the size of its step: a
+rule for `patch` updates does not match a patch that only moves a lockfile.
 
 ## What a rule can change
 

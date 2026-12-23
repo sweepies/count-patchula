@@ -58,6 +58,8 @@ typealias Source =
 /// ranges their manifests declare. It names no package, so only rules without
 /// `packages`, `dependencies`, `sources`, `kinds` or `current` apply to it, and
 /// `files` matches the lockfile's path.
+/// A release the declared range already allows is a `lockfile` update too,
+/// carried by that PR unless a rule gives it a group (`""` for its own PR).
 typealias Update = "major" | "minor" | "patch" | "lockfile" | "digest" | "pin"
 typealias VersionPolicy = "exact" | "preserve" | "widen"
 typealias ToolingWarning =
@@ -338,7 +340,7 @@ defaults: Policy = new {}
 ///    and schedule windows, get their own PR and merge once checks pass.
 /// 2. Cargo, pyproject, Bundler and Composer keep one version per package and a
 ///    lockfile, so their ranges are preserved and a release a range already
-///    allows moves the lockfile alone. The two rules set different fields, so
+///    allows moves only the lockfile. The two rules set different fields, so
 ///    their order does not matter; both come before yours.
 ///
 /// Later rules can change either.

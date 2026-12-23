@@ -94,9 +94,12 @@ records no lock entry for `.tool-versions`, so a partial version there updates
 to an exact pin.
 
 Under `preserve` a release the declaration already allows does not edit the
-manifest. When the manifest has a committed lockfile, the update moves that
-lock to the new version and nothing else, so `tokio = "1"` locked at 1.39.0
-still gets 1.40.0:
+manifest. When the manifest has a committed lockfile, the release is a
+`lockfile` update: the [daily lockfile PR](/guide/lockfile-maintenance/) moves
+the lock, so `tokio = "1"` locked at 1.39.0 still gets 1.40.0. A
+[security fix](/guide/security/), or a release a rule
+[gives its own PR](/guide/lockfile-maintenance/#a-pr-of-its-own), moves the
+lock to the chosen version and nothing else:
 
 | Lockfile | How the lock moves to the chosen version |
 |---|---|
@@ -106,7 +109,7 @@ still gets 1.40.0:
 | `composer.lock` | `composer update <package> --with <package>:1.40.0` |
 | `mise.lock` | The tool's entry is set to the new version, and `mise lock <tool>` fills in the rest |
 
-The PR, branch and commit read like any other update (`update tokio to 1.40.0`),
+Such a PR, its branch and commit read like any other update (`update tokio to 1.40.0`),
 and the [release-age wait](/guide/lookup-policy/#the-release-age-wait),
 windows, grouping and `permitted` all apply. The Count reads the new lock back
 and refuses to publish if it does not record the target. The version the
@@ -115,7 +118,7 @@ update starts from is the locked one, not the range's floor.
 With no committed lockfile there is nothing to change, so a release inside the
 range is not an update. npm and Bun lockfiles have no such command: if you set
 `versions = "preserve"` for them, an in-range release is still left out, and
-only the [scheduled lockfile refresh](/guide/lockfile-maintenance/)
+only the [daily lockfile PR](/guide/lockfile-maintenance/)
 moves the lock.
 
 To go back to pins everywhere, add a rule after the built-in one:

@@ -957,8 +957,31 @@ fn lock_only_plan(
     current: &str,
     target: &str,
 ) -> (Plan, Vec<patchula_manager::Dependency>) {
-    let config = config();
-    let extraction = patchula_manager::Scanner::new(&config)
+    let (mut plans, dependencies) = lock_only_plans(
+        &config(),
+        "minor",
+        (manager, source),
+        files,
+        manifest,
+        name,
+        current,
+        target,
+    );
+    assert_eq!(plans.len(), 1);
+    (plans.remove(0), dependencies)
+}
+#[allow(clippy::too_many_arguments)]
+fn lock_only_plans(
+    config: &Config,
+    kind: &str,
+    (manager, source): (&str, &str),
+    files: &BTreeMap<String, String>,
+    manifest: &str,
+    name: &str,
+    current: &str,
+    target: &str,
+) -> (Vec<Plan>, Vec<patchula_manager::Dependency>) {
+    let extraction = patchula_manager::Scanner::new(config)
         .unwrap()
         .extract(&patchula_manager::all_read(files))
         .unwrap();
@@ -974,15 +997,15 @@ fn lock_only_plan(
             "manager": manager, "name": dep.name, "package": dep.package,
             "current": {"value": dep.current, "version": dep.resolved, "digest": null},
             "updates": [{"newValue": null, "newVersion": target, "newDigest": null,
-                "updateType": "minor", "group": null}],
+                "updateType": kind, "group": null}],
             "metadata": {"source": source, "kinds": ["production"], "locations": []}
         }]
     }]))
     .unwrap();
-    let mut plans = crate::plan(
+    let plans = crate::plan(
         &repository,
         &Planning::new(
-            &config,
+            config,
             &extraction.dependencies.iter().collect::<Vec<_>>(),
             &snapshot(files),
         )
@@ -992,9 +1015,37 @@ fn lock_only_plan(
         monday(),
     )
     .unwrap();
-    assert_eq!(plans.len(), 1);
     assert_eq!(current, dep.resolved.as_deref().unwrap());
-    (plans.remove(0), extraction.dependencies)
+    (plans, extraction.dependencies)
+}
+
+/// The daily refresh carries in-range releases, so only a rule that gives a
+/// dependency a group, `""` for none, gets it a PR.
+#[test]
+fn an_in_range_release_has_its_own_pr_only_when_a_rule_gives_a_group() {
+    let (manager, source, files, manifest, package, locked, _) = lock_only_cases().remove(0);
+    let plans = |group: Option<&str>| {
+        let mut config = config();
+        config.defaults.group = group.map(str::to_owned);
+        lock_only_plans(
+            &config,
+            "lockfile",
+            (manager, source),
+            &files,
+            manifest,
+            package,
+            locked,
+            "13.2.1",
+        )
+        .0
+    };
+    assert!(plans(None).is_empty());
+    for group in ["", "gems"] {
+        let own = plans(Some(group));
+        assert_eq!(own.len(), 1, "{group}");
+        assert_eq!(own[0].action().status, BranchStatus::Planned);
+        assert_eq!(own[0].lock_jobs().len(), 1);
+    }
 }
 
 #[test]
@@ -3805,8 +3856,14 @@ fn assert_controls_match(
             None,
             monday(),
         );
-        let controls =
-            crate::plan_controls(repository, config, &dependencies, snapshot, allow_pending);
+        let planning = Planning::new(config, &dependencies, snapshot).unwrap();
+        let controls = crate::plan_controls(
+            repository,
+            &planning.evaluator,
+            &dependencies,
+            snapshot,
+            allow_pending,
+        );
         match (plans, controls) {
             (Ok(plans), Ok(controls)) => {
                 let expected: Vec<_> = plans
@@ -3922,12 +3979,13 @@ fn plan_controls_match_the_plans() {
     let refs: Vec<_> = dependencies.iter().collect();
     let mut unread = snapshot.clone();
     unread.files.remove("a/Cargo.toml");
-    assert!(crate::plan_controls(&repository, &config, &refs, &unread, false).is_err());
+    let evaluator = Planning::new(&config, &refs, &snapshot).unwrap().evaluator;
+    assert!(crate::plan_controls(&repository, &evaluator, &refs, &unread, false).is_err());
     assert_controls_match(&repository, &config, &dependencies, &unread);
 
     // A report without its extraction commit fails both.
     let mut uncommitted = repository.clone();
     uncommitted.commit = None;
-    assert!(crate::plan_controls(&uncommitted, &config, &refs, &snapshot, false).is_err());
+    assert!(crate::plan_controls(&uncommitted, &evaluator, &refs, &snapshot, false).is_err());
     assert_controls_match(&uncommitted, &config, &dependencies, &snapshot);
 }

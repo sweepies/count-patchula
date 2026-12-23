@@ -20,7 +20,7 @@ missing, and behavior that changes their pull requests. The
 ### No presets; explicit defaults {#explicit-defaults}
 
 - **Renovate:** Most of a typical config comes from presets such as `config:recommended`
-- **The Count:** No presets. The schema's defaults are exact versions, except that Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows moves the committed lockfile and leaves the manifest alone), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
+- **The Count:** No presets. The schema's defaults are exact versions, except that Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows leaves the manifest alone, and one daily PR moves the committed lockfiles), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
 - **Why:** Every default is visible in the schema, so a config says exactly what it changes
 
 ### Pkl packages group with their repository {#pkl-repository-groups}
