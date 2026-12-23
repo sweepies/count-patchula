@@ -1,7 +1,6 @@
 use crate::origins::Named;
 use crate::*;
 use patchula_versioning::Ecosystem;
-use std::collections::BTreeSet;
 use toml_edit::{Document, Item};
 
 /// Cargo manifests and configurations, each parsed once per extraction:
@@ -527,6 +526,26 @@ fn workspace_root<'a>(parsed: &Parsed<'a>, dir: &'a str) -> &'a str {
     }
 }
 
+/// The folder whose `Cargo.lock` locks the package in `dir`: its workspace's
+/// root, or `dir` itself when no workspace takes it in. Cargo reads `exclude`
+/// as paths, not globs.
+fn lock_root<'a>(parsed: &'a Parsed<'a>, dir: &'a str) -> &'a str {
+    let root = workspace_root(parsed, dir);
+    let member = dir[root.len()..].trim_end_matches('/');
+    let excluded = parsed
+        .document(&format!("{root}Cargo.toml"))
+        .and_then(|doc| doc.get("workspace")?.get("exclude")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str())
+        .any(|path| std::path::Path::new(member).starts_with(path.trim_start_matches("./")));
+    if excluded && !member.is_empty() {
+        dir
+    } else {
+        root
+    }
+}
+
 /// The folder a Cargo configuration at `config` sits in, `""` at the root.
 fn config_folder(config: &str) -> &str {
     config
@@ -934,6 +953,14 @@ impl crate::Ecosystem for Descriptor {
                     }
                     if let Some(Ok(held)) = held {
                         locked.cooldown = Some(held.clone());
+                    }
+                }
+                for dep in &out.dependencies {
+                    if let Some(dir) = dep.file.strip_suffix("Cargo.toml") {
+                        out.lockable.insert((
+                            Manager::Cargo,
+                            format!("{}{}", lock_root(&state, dir), roles::CARGO_LOCK),
+                        ));
                     }
                 }
                 // Each Cargo directory's committed cooldown, for the

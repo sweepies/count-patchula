@@ -389,63 +389,91 @@ impl Runner {
             if skipped.contains(&(ecosystem, directory.clone())) {
                 continue;
             }
-            let tool = descriptor(ecosystem);
-            let versions = versions(tool, &baseline, &directory)?;
-            let jobs: Vec<_> = work
-                .jobs
-                .iter()
-                .filter(|j| j.ecosystem == ecosystem && j.directory == directory)
-                .collect();
-            // Whether every file the run can read decided public-only, so
-            // its tools may share the `public` cache partition. Fail
-            // closed: any file without a verdict makes it not public.
-            let public = public_only(tool, &baseline, work.public_only);
-            let context = context::Context {
-                driver: &driver,
-                root: &root,
-                baseline: &baseline,
-                directory: &directory,
-                config,
-                versions: &versions,
-                maintenance: work.maintenance,
-                public,
+            if work.creates
+                && self
+                    .ignores(work, &root, &driver, ecosystem, &directory)
+                    .await?
+            {
+                continue;
+            }
+            // Each lockfile the run creates stands alone.
+            let before = if work.creates {
+                Some(collect_off_thread(&root).await?)
+            } else {
+                None
             };
-            match ecosystem {
-                Ecosystem::Node => self.node(context, &jobs).await?,
-                Ecosystem::Cargo => {
-                    self.cargo_locks(
-                        context,
-                        &jobs,
-                        &cargo_configs,
-                        work.cargo_cooldowns,
-                        &mut warnings,
-                    )
-                    .await?;
-                }
-                Ecosystem::Go => self.go_locks(context, &jobs, &mut warnings).await?,
-                Ecosystem::Terraform => self.terraform_lock(context).await?,
-                Ecosystem::Mise => sidecars.extend(self.mise_lock(context, &jobs).await?),
-                Ecosystem::Python => self.python_locks(context, &jobs).await?,
-                Ecosystem::GradleWrapper => self.gradle_wrapper(context).await?,
-                Ecosystem::Dotnet => return Err(dotnet::refused(context.directory)),
-                Ecosystem::Ruby => self.bundle_lock(context, &jobs).await?,
-                Ecosystem::Php => self.composer_lock(context, &jobs).await?,
-                Ecosystem::Nix => self.flake_lock(context, &jobs).await?,
-                Ecosystem::Apm => apm_files.extend(self.apm_lock(context, work).await?),
-                Ecosystem::Actions if work.maintenance => {
-                    let before = collect_off_thread(&root).await?;
-                    match self.actions_relock(context, work, &before, &unread).await {
-                        Ok(refs) => moved = refs,
-                        Err(failure) => {
-                            restore(&root, &before)?;
-                            relock_failure = Some(failure);
+            let ran: Result<(), Failure> = async {
+                let tool = descriptor(ecosystem);
+                let versions = versions(tool, &baseline, &directory)?;
+                let jobs: Vec<_> = work
+                    .jobs
+                    .iter()
+                    .filter(|j| j.ecosystem == ecosystem && j.directory == directory)
+                    .collect();
+                // Whether every file the run can read decided public-only, so
+                // its tools may share the `public` cache partition. Fail
+                // closed: any file without a verdict makes it not public.
+                let public = public_only(tool, &baseline, work.public_only);
+                let context = context::Context {
+                    driver: &driver,
+                    root: &root,
+                    baseline: &baseline,
+                    directory: &directory,
+                    config,
+                    versions: &versions,
+                    maintenance: work.maintenance,
+                    creates: work.creates,
+                    public,
+                };
+                match ecosystem {
+                    Ecosystem::Node => self.node(context, &jobs).await?,
+                    Ecosystem::Cargo => {
+                        self.cargo_locks(
+                            context,
+                            &jobs,
+                            &cargo_configs,
+                            work.cargo_cooldowns,
+                            &mut warnings,
+                        )
+                        .await?;
+                    }
+                    Ecosystem::Go => self.go_locks(context, &jobs, &mut warnings).await?,
+                    Ecosystem::Terraform => self.terraform_lock(context).await?,
+                    Ecosystem::Mise => sidecars.extend(self.mise_lock(context, &jobs).await?),
+                    Ecosystem::Python => self.python_locks(context, &jobs).await?,
+                    Ecosystem::GradleWrapper => self.gradle_wrapper(context).await?,
+                    Ecosystem::Dotnet => return Err(dotnet::refused(context.directory)),
+                    Ecosystem::Ruby => self.bundle_lock(context, &jobs).await?,
+                    Ecosystem::Php => self.composer_lock(context, &jobs).await?,
+                    Ecosystem::Nix => self.flake_lock(context, &jobs).await?,
+                    Ecosystem::Apm => apm_files.extend(self.apm_lock(context, work).await?),
+                    Ecosystem::Actions if work.maintenance => {
+                        let before = collect_off_thread(&root).await?;
+                        match self.actions_relock(context, work, &before, &unread).await {
+                            Ok(refs) => moved = refs,
+                            Err(failure) => {
+                                restore(&root, &before)?;
+                                relock_failure = Some(failure);
+                            }
                         }
                     }
+                    Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
+                    Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
+                    Ecosystem::Helm => self.helm_lock(context).await?,
+                    Ecosystem::Pkl => self.pkl_lock(context).await?,
                 }
-                Ecosystem::Actions => self.actions_lock(context, work, &unread).await?,
-                Ecosystem::FluxBundle => self.flux_bundles(context, &jobs).await?,
-                Ecosystem::Helm => self.helm_lock(context).await?,
-                Ecosystem::Pkl => self.pkl_lock(context).await?,
+                Ok(())
+            }
+            .await;
+            match (ran, before) {
+                (Err(failure), Some(before)) => {
+                    restore(&root, &before)?;
+                    held.push(format!(
+                        "no lockfile for {}: {failure}",
+                        context::describe_dir(&directory)
+                    ));
+                }
+                (ran, _) => ran?,
             }
         }
         // Only manifests and lockfiles can enter the API commit. Reject links,
@@ -515,6 +543,57 @@ impl Runner {
             warnings,
             moved,
         })
+    }
+    /// Whether the repository's `.gitignore` files ignore the lockfile the job
+    /// of `ecosystem` in `directory` creates: it keeps none on purpose.
+    async fn ignores(
+        &self,
+        work: &Work<'_>,
+        root: &Path,
+        driver: &Path,
+        ecosystem: Ecosystem,
+        directory: &str,
+    ) -> Result<bool, Failure> {
+        let leaf = work
+            .jobs
+            .iter()
+            .find(|job| job.ecosystem == ecosystem && job.directory == directory)
+            .and_then(|job| job.lockfile.as_deref())
+            .ok_or("a job that creates a lockfile names it")?;
+        let path = context::join(directory, leaf);
+        write(root, &path, "")?;
+        let (clone, _lock) = self.locked_clone(work).await?;
+        let kept = self.unignored(driver, &clone, root, [&path]).await;
+        std::fs::remove_file(root.join(&path)).map_err(|e| e.to_string())?;
+        Ok(kept?.is_empty())
+    }
+    /// The files of `paths`, new in `root`, that Git would add: those no
+    /// ignore rule matches, read from the `.gitignore` files `root` holds.
+    async fn unignored(
+        &self,
+        driver: &Path,
+        clone: &Path,
+        root: &Path,
+        paths: impl IntoIterator<Item = &String>,
+    ) -> Result<BTreeSet<String>, Failure> {
+        let mut args = vec![
+            "-c".into(),
+            "core.excludesFile=/dev/null".into(),
+            format!("--work-tree={}", root.display()),
+            "--literal-pathspecs".into(),
+            "ls-files".into(),
+            "-z".into(),
+            "--others".into(),
+            "--exclude-standard".into(),
+            "--".into(),
+        ];
+        args.extend(paths.into_iter().cloned());
+        let output = self.git(driver, clone, args).await?;
+        Ok(output
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
     }
     /// Evict aged and oversized tool-cache partitions, at most once an hour
     /// per cache root per process, without holding the generation up. Lock

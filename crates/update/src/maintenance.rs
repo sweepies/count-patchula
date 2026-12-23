@@ -1,21 +1,47 @@
 //! The `lockfile` update: a refresh plan over the lockfiles the enabled
-//! ecosystems claim, run once a day or in the repository's own windows.
+//! ecosystems claim, run once a day or in the repository's own windows, and
+//! a plan that creates the ones its projects lack.
 use crate::error::{Error, PlanError};
 use crate::{Hold, Plan, Planning, branch_name};
 use chrono::{DateTime, Utc};
 use patchula_cache::State;
-use patchula_lockfiles::{Ecosystem, refresh_jobs};
+use patchula_config::Policy;
+use patchula_lockfiles::{Ecosystem, Job, Locks, create_jobs, refresh_jobs};
 use patchula_manager::hash;
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// What one lockfile refresh plan needs beyond its jobs.
+/// What a lockfile-maintenance plan does.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Task {
+    /// Refresh the committed lockfiles. `period` is the day of the refresh
+    /// the plan's PR carries: a PR its owner closed stays closed until the
+    /// next one.
+    Refresh { period: String },
+    /// Create the missing ones.
+    Create,
+}
+impl Default for Task {
+    fn default() -> Self {
+        Self::Refresh {
+            period: String::new(),
+        }
+    }
+}
+impl Task {
+    /// The label of the plan's branch.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Refresh { .. } => crate::plan::MAINTENANCE_LABEL,
+            Self::Create => crate::plan::CREATION_LABEL,
+        }
+    }
+}
+/// What one lockfile-maintenance plan needs beyond its jobs.
 #[derive(Debug, Default)]
 pub(crate) struct Upkeep {
-    /// The day of the refresh the plan's PR carries: a PR its owner closed
-    /// stays closed until the next one.
-    pub period: String,
+    pub task: Task,
     /// Whether the Count merges the PR once its checks pass.
     pub merge: bool,
     pub labels: BTreeSet<String>,
@@ -35,6 +61,109 @@ impl Upkeep {
     }
 }
 
+/// The jobs the rules leave active, each with its policy.
+struct Active {
+    jobs: Vec<Job>,
+    policies: Vec<Policy>,
+    /// Why the release-age wait of a job is unknown.
+    wait_error: Option<String>,
+}
+impl Active {
+    fn of(jobs: BTreeMap<Job, Locks>, planning: &Planning<'_>) -> Self {
+        let evaluator = &planning.evaluator;
+        let dependencies = planning.dependencies;
+        let mut active = Self {
+            jobs: Vec::new(),
+            policies: Vec::new(),
+            wait_error: None,
+        };
+        for (mut job, locks) in jobs {
+            let policy = evaluator.lockfile_policy(|select| locks.selected(select));
+            if !policy.active {
+                continue;
+            }
+            // `mise lock` relocks every tool, so each mise job names the tools
+            // whose lookups failed closed, as an update's job does, for the run
+            // to leave them as locked.
+            if job.ecosystem == Ecosystem::Mise {
+                job.redirected = dependencies
+                    .iter()
+                    .filter(|dep| dep.registry.is_some())
+                    .filter(|dep| patchula_lockfiles::mise_locks(dep).contains(&job.mise_lock()))
+                    .map(|dep| dep.name.clone())
+                    .collect();
+            }
+            // The job moves packages no update names, so it waits the strictest
+            // wait the rules give the repository's dependencies in its
+            // ecosystem. A rule error holds the plan with the error, so no tool
+            // relocks under a wait of 0.
+            if patchula_lockfiles::waits(job.ecosystem) {
+                let deps = dependencies.iter().copied().filter(|dep| {
+                    patchula_lockfiles::ecosystem(dep.manager) == Some(job.ecosystem)
+                });
+                match evaluator.lockfile_wait_hours(deps) {
+                    Ok(wait) => job.wait_hours = wait.unwrap_or(0).max(policy.wait_hours),
+                    Err(error) => active.wait_error = Some(error),
+                }
+            }
+            active.jobs.push(job);
+            active.policies.push(policy);
+        }
+        active
+    }
+    /// Whether every job's windows opened between `since` and `now`.
+    fn open(&self, since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+        self.policies.iter().all(|policy| {
+            policy.windows.is_empty() || patchula_config::due(&policy.windows, since, now)
+        })
+    }
+    /// The plan that does `task`, named `title` after the commit prefix.
+    fn plan(
+        self,
+        repository: &Repository,
+        branch: String,
+        title: &str,
+        fingerprint: String,
+        task: Task,
+    ) -> Result<Plan, PlanError> {
+        let policies = self.policies;
+        let mut plan = Plan::maintenance(
+            BranchAction {
+                repository: repository.repository.clone(),
+                branch,
+                base_commit: repository
+                    .commit
+                    .clone()
+                    .ok_or(PlanError::MissingExtractionCommit)?,
+                status: BranchStatus::Planned,
+                reason: None,
+                message: format!("{} {title}", policies[0].commit_prefix),
+                previous_commit: None,
+                commit: None,
+                verified: None,
+                lockfile_pending: false,
+                files: Vec::new(),
+            },
+            self.jobs,
+            fingerprint,
+            Upkeep {
+                // Merging the PR is how the owner takes the new lockfiles.
+                merge: task != Task::Create && policies.iter().all(|policy| policy.merge),
+                task,
+                labels: policies
+                    .iter()
+                    .flat_map(|policy| policy.labels.iter().cloned())
+                    .collect(),
+                base: None,
+            },
+        );
+        if let Some(error) = self.wait_error {
+            plan.hold(Hold::Blocked(error));
+        }
+        Ok(plan)
+    }
+}
+
 /// The `lockfile` update: one plan that refreshes every lockfile the rules
 /// leave active. It runs when each of its windows opened since `last`, the
 /// last refresh, and at most once a day. In between, the plan stands only for
@@ -48,57 +177,14 @@ pub fn maintenance(
     last: Option<&LastRefresh>,
     open: &BTreeSet<String>,
 ) -> Result<Option<Plan>, PlanError> {
-    let evaluator = &planning.evaluator;
-    let config = evaluator.config();
-    let dependencies = planning.dependencies;
-    let mut jobs = Vec::new();
-    let mut policies = Vec::new();
-    let mut wait_error = None;
-    for (mut job, locks) in refresh_jobs(config, &planning.snapshot.paths) {
-        let policy = evaluator.lockfile_policy(|select| locks.selected(select));
-        if !policy.active {
-            continue;
-        }
-        // `mise lock` relocks every tool, so each mise job names the tools
-        // whose lookups failed closed, as an update's job does, for the run
-        // to leave them as locked.
-        if job.ecosystem == Ecosystem::Mise {
-            job.redirected = dependencies
-                .iter()
-                .filter(|dep| dep.registry.is_some())
-                .filter(|dep| patchula_lockfiles::mise_locks(dep).contains(&job.mise_lock()))
-                .map(|dep| dep.name.clone())
-                .collect();
-        }
-        // The job moves packages no update names, so it waits the strictest
-        // wait the rules give the repository's dependencies in its
-        // ecosystem. A rule error holds the plan with the error, so no tool
-        // relocks under a wait of 0.
-        if patchula_lockfiles::waits(job.ecosystem) {
-            let deps = dependencies
-                .iter()
-                .copied()
-                .filter(|dep| patchula_lockfiles::ecosystem(dep.manager) == Some(job.ecosystem));
-            match evaluator.lockfile_wait_hours(deps) {
-                Ok(wait) => job.wait_hours = wait.unwrap_or(0).max(policy.wait_hours),
-                Err(error) => wait_error = Some(error),
-            }
-        }
-        jobs.push(job);
-        policies.push(policy);
-    }
-    let Some(first) = policies.first() else {
+    let config = planning.evaluator.config();
+    let active = Active::of(refresh_jobs(config, &planning.snapshot.paths), planning);
+    if active.jobs.is_empty() {
         return Ok(None);
-    };
+    }
     let refreshed = last.and_then(LastRefresh::at);
     let due = refreshed.is_none_or(|last| last.date_naive() != now.date_naive())
-        && policies.iter().all(|policy| {
-            if policy.windows.is_empty() {
-                true
-            } else {
-                patchula_config::due(&policy.windows, refreshed.or(since), now)
-            }
-        });
+        && active.open(refreshed.or(since), now);
     let branch = branch_name(&config.prs.branch, crate::plan::MAINTENANCE_LABEL)?;
     let open = open.contains(&branch);
     let refusal = match last.map(|last| &last.outcome) {
@@ -112,42 +198,20 @@ pub fn maintenance(
     };
     let period = if due { now } else { refreshed.unwrap_or(now) };
     let fingerprint = hash(
-        serde_json::to_string(&(&jobs, &config.lockfiles))
+        serde_json::to_string(&(&active.jobs, &config.lockfiles))
             .unwrap()
             .as_bytes(),
     );
-    let mut plan = Plan::maintenance(
-        BranchAction {
-            repository: repository.repository.clone(),
-            branch,
-            base_commit: repository
-                .commit
-                .clone()
-                .ok_or(PlanError::MissingExtractionCommit)?,
-            status: BranchStatus::Planned,
-            reason: None,
-            message: format!("{} lock file maintenance", first.commit_prefix),
-            previous_commit: None,
-            commit: None,
-            verified: None,
-            lockfile_pending: false,
-            files: Vec::new(),
-        },
-        jobs,
+    let task = Task::Refresh {
+        period: period.date_naive().to_string(),
+    };
+    let mut plan = active.plan(
+        repository,
+        branch,
+        "lock file maintenance",
         fingerprint,
-        Upkeep {
-            period: period.date_naive().to_string(),
-            merge: policies.iter().all(|policy| policy.merge),
-            labels: policies
-                .iter()
-                .flat_map(|policy| policy.labels.iter().cloned())
-                .collect(),
-            base: None,
-        },
-    );
-    if let Some(error) = wait_error {
-        plan.hold(Hold::Blocked(error));
-    }
+        task,
+    )?;
     if let Some(reason) = refusal {
         plan.hold(Hold::Refused(reason));
     }
@@ -158,13 +222,76 @@ pub fn maintenance(
     Ok(Some(plan))
 }
 
-/// When a refresh of `repository`'s lockfiles can next run: the first window
-/// to open after `now`, or the next day without one. `None` when it has no
-/// lockfile to refresh.
+/// The plan that creates every lockfile the repository's projects lack and
+/// the rules leave active. It stands while one is missing, since the PR's
+/// owner declines the lockfiles by closing it. `last` is what the last run of
+/// its tools came to: a refusal, or nothing to create because the repository
+/// ignores the lockfiles, stands for the day unless the manifests change.
+pub fn creation(
+    repository: &Repository,
+    planning: &Planning<'_>,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    last: Option<&LastCreation>,
+    open: &BTreeSet<String>,
+) -> Result<Option<Plan>, PlanError> {
+    let config = planning.evaluator.config();
+    let snapshot = planning.snapshot;
+    let active = Active::of(
+        create_jobs(config, &snapshot.lockable, &snapshot.paths),
+        planning,
+    );
+    if active.jobs.is_empty() {
+        return Ok(None);
+    }
+    // A new lockfile is stale once a manifest it was made from changes.
+    let manifests: BTreeSet<_> = planning
+        .dependencies
+        .iter()
+        .filter(|dep| {
+            patchula_lockfiles::ecosystem(dep.manager)
+                .is_some_and(|ecosystem| active.jobs.iter().any(|job| job.ecosystem == ecosystem))
+        })
+        .map(|dep| (&dep.file, snapshot.sha(&dep.file)))
+        .collect();
+    let fingerprint = hash(
+        serde_json::to_string(&(&active.jobs, manifests, &config.lockfiles))
+            .unwrap()
+            .as_bytes(),
+    );
+    let last = last.filter(|last| last.fingerprint == fingerprint && last.today(now));
+    let refusal = match last.map(|last| &last.outcome) {
+        Some(Outcome::Current) => return Ok(None),
+        Some(Outcome::Refused(reason)) => Some(reason.clone()),
+        Some(Outcome::Published) | None => None,
+    };
+    let branch = branch_name(&config.prs.branch, crate::plan::CREATION_LABEL)?;
+    let waits = !open.contains(&branch) && !active.open(since, now);
+    let mut plan = active.plan(
+        repository,
+        branch,
+        "add missing lockfiles",
+        fingerprint,
+        Task::Create,
+    )?;
+    if waits {
+        plan.hold(Hold::Window);
+    }
+    if let Some(reason) = refusal {
+        plan.hold(Hold::Refused(reason));
+    }
+    Ok(Some(plan))
+}
+
+/// When a refresh of the repository's lockfiles, or another try at creating
+/// one, can next run: the first window to open after `now`, or the next day
+/// without one. `None` when there is neither.
 pub fn next_refresh(planning: &Planning<'_>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let evaluator = &planning.evaluator;
-    refresh_jobs(evaluator.config(), &planning.snapshot.paths)
+    let (config, snapshot) = (evaluator.config(), planning.snapshot);
+    refresh_jobs(config, &snapshot.paths)
         .values()
+        .chain(create_jobs(config, &snapshot.lockable, &snapshot.paths).values())
         .map(|locks| evaluator.lockfile_policy(|select| locks.selected(select)))
         .filter(|policy| policy.active)
         .filter_map(|policy| {
@@ -206,12 +333,30 @@ impl State for LastRefresh {
     const VERSION: u32 = 1;
     type Scope = patchula_cache::RepositoryScope;
 }
-/// The scope [`LastRefresh`] is kept under.
+/// The last run of the tools that create a repository's missing lockfiles.
+#[derive(Serialize, Deserialize)]
+pub struct LastCreation {
+    at: i64,
+    /// The plan's input fingerprint: a changed manifest asks again.
+    fingerprint: String,
+    outcome: Outcome,
+}
+impl LastCreation {
+    fn today(&self, now: DateTime<Utc>) -> bool {
+        DateTime::from_timestamp(self.at, 0).is_some_and(|at| at.date_naive() == now.date_naive())
+    }
+}
+impl State for LastCreation {
+    const NAMESPACE: &'static str = "last-lockfile-creation";
+    const VERSION: u32 = 1;
+    type Scope = patchula_cache::RepositoryScope;
+}
+/// The scope [`LastRefresh`] and [`LastCreation`] are kept under.
 pub fn refresh_scope(repo: &str) -> patchula_cache::RepositoryScope {
     crate::repository_scope(repo)
 }
-/// Record the refresh a run came to an answer on. One restored from its
-/// receipt is an earlier run's.
+/// Record the refresh and the creation a run came to an answer on. One
+/// restored from its receipt is an earlier run's.
 pub async fn record_refresh(
     cache: &patchula_cache::Cache,
     plans: &[Plan],
@@ -237,13 +382,20 @@ pub async fn record_refresh(
         } else {
             continue;
         };
-        let last = LastRefresh {
-            at: now.timestamp(),
-            outcome,
-        };
-        cache
-            .set_state(&refresh_scope(&plan.action().repository), &last)
-            .await?;
+        let at = now.timestamp();
+        let scope = refresh_scope(&plan.action().repository);
+        if plan.creates_lockfiles() {
+            let last = LastCreation {
+                at,
+                fingerprint: plan.input_fingerprint().to_owned(),
+                outcome,
+            };
+            cache.set_state(&scope, &last).await?;
+        } else {
+            cache
+                .set_state(&scope, &LastRefresh { at, outcome })
+                .await?;
+        }
     }
     Ok(())
 }

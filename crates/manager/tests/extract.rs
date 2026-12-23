@@ -8608,3 +8608,77 @@ fn a_loose_mise_request_resolves_to_the_locked_release() {
         [row("node@20", Some("20"), false)]
     );
 }
+
+/// Extraction names the lockfile each project has or would have: the
+/// workspace root's for a member, none for what its tool or the Count would
+/// not lock.
+#[test]
+fn projects_name_the_lockfile_they_would_have() {
+    let cargo = |head: &str| format!("{head}\n[package]\nname='p'\n[dependencies]\nserde='1'\n");
+    let python =
+        |extra: &str| format!("[project]\nname='p'\ndependencies=['httpx>=0.28']\n{extra}\n");
+    let composer = "{\"require\":{\"monolog/monolog\":\"^3\"}}";
+    let chart = "apiVersion: v2\nname: c\nversion: 0.1.0\ndependencies:\n  - name: redis\n    version: 20.0.0\n    repository: https://charts.example.test\n";
+    let files = read_files([
+        (
+            "rust/Cargo.toml".into(),
+            "[workspace]\nmembers=['crates/*']\nexclude=['fuzz']\n".into(),
+        ),
+        ("rust/crates/a/Cargo.toml".into(), cargo("").as_str().into()),
+        ("rust/fuzz/Cargo.toml".into(), cargo("").as_str().into()),
+        ("alone/Cargo.toml".into(), cargo("").as_str().into()),
+        ("empty/Cargo.toml".into(), "[package]\nname='e'\n".into()),
+        (
+            "uv/pyproject.toml".into(),
+            python("[tool.uv.workspace]\nmembers=['packages/*']").as_str().into(),
+        ),
+        ("uv/packages/a/pyproject.toml".into(), python("").as_str().into()),
+        (
+            "backend/pyproject.toml".into(),
+            python("[build-system]\nrequires=['uv_build']\nbuild-backend='uv_build'")
+                .as_str()
+                .into(),
+        ),
+        ("pip/pyproject.toml".into(), python("").as_str().into()),
+        (
+            "unmanaged/pyproject.toml".into(),
+            python("[tool.uv]\nmanaged=false").as_str().into(),
+        ),
+        ("php/composer.json".into(), composer.into()),
+        ("php/packages/a/composer.json".into(), composer.into()),
+        ("chart/Chart.yaml".into(), chart.into()),
+        (
+            "pkl/PklProject".into(),
+            "amends \"pkl:Project\"\ndependencies {\n  [\"toml\"] { uri = \"package://pkg.pkl-lang.org/pkl-pantry/pkl.toml@1.0.0\" }\n}\n".into(),
+        ),
+    ]);
+    let mut config = config();
+    config.managers = vec![
+        Manager::Cargo,
+        Manager::Composer,
+        Manager::Helm,
+        Manager::Pkl,
+        Manager::Pyproject,
+    ];
+    let extraction = Scanner::new(&config).unwrap().extract(&files).unwrap();
+    let lockable: Vec<_> = extraction
+        .lockable
+        .iter()
+        .map(|(_, path)| path.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        lockable,
+        [
+            "alone/Cargo.lock",
+            "backend/uv.lock",
+            "chart/Chart.lock",
+            "php/composer.lock",
+            "pkl/PklProject.deps.json",
+            "rust/Cargo.lock",
+            "rust/fuzz/Cargo.lock",
+            "uv/uv.lock",
+        ]
+    );
+}

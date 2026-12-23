@@ -347,7 +347,8 @@ impl Runner {
         };
         let targeted = jobs.iter().any(|j| j.package().is_some());
         for leaf in ["uv.lock", "pylock.toml"] {
-            if !cwd.join(leaf).is_file() {
+            let creates = context.creates && leaf == "uv.lock";
+            if !cwd.join(leaf).is_file() && !creates {
                 continue;
             }
             let invocation = if leaf == "uv.lock" {

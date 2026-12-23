@@ -70,6 +70,7 @@ fn setup(
     let d = &deps[0];
     let snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        lockable: Default::default(),
         blobs: Default::default(),
         paths: BTreeSet::from(["mise.toml".into()]),
         files: BTreeMap::from([(
@@ -4358,6 +4359,7 @@ fn supplied_sandbox_targets_converge_to_sixteen_plans_with_supported_pins() {
         .dependencies;
     let mut snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        lockable: Default::default(),
         blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
@@ -5335,6 +5337,7 @@ fn reference_data_and_security_pins_get_their_own_branch() {
         .dependencies;
     let mut snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        lockable: Default::default(),
         blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
@@ -6857,6 +6860,7 @@ fn flux_oci_repository_plans_update_and_insert_digest() {
 
     let snapshot = Snapshot {
         cargo_cooldowns: Default::default(),
+        lockable: Default::default(),
         blobs: Default::default(),
         paths: BTreeSet::from(["apps/pinned.yaml".into(), "apps/unpinned.yaml".into()]),
         files: BTreeMap::from([
