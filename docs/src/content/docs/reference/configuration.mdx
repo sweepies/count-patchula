@@ -16,7 +16,7 @@ explains how the pieces fit together.
 |---|---|---|
 | `managers` | `Listing<Manager>` | every manager |
 | `defaults` | `Policy` | see the schema |
-| `rules` | `Listing<Rule>` | two built-in rules: [reference data](/guide/configuration/#reference-data) fast-tracked, and `preserve` for npm, Bun, Cargo, pyproject, Bundler and Composer |
+| `rules` | `Listing<Rule>` | three built-in rules: [reference data](/guide/configuration/#reference-data) fast-tracked, `preserve` for npm, Bun, Cargo, pyproject, Bundler and Composer, and [lockfile maintenance](/guide/lockfile-maintenance/) off |
 | `files` | `Listing<FileSet>` | none: each manager reads its built-in files |
 | `extractors` | `Listing<Extractor>` | none |
 | `ignore` | `Listing<String>` | none |

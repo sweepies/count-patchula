@@ -5,7 +5,7 @@ description: "How the Count regenerates lockfiles with each ecosystem's real too
 When a manifest changes, the Count regenerates its supported committed
 lockfiles and publishes the changes together. If a required tool fails,
 the branch stays unpublished. See [lockfile failures](/troubleshooting/lockfiles/) for
-tool errors and unsupported formats and [lockfile updates](/guide/lockfile-maintenance/) for refreshes
+tool errors and unsupported formats and [lockfile maintenance](/guide/lockfile-maintenance/) for refreshes
 without a manifest edit.
 
 ## Tools by lockfile
@@ -104,15 +104,11 @@ a second, so the lock takes that version and nothing newer.
 
 A release that a manifest's range already allows needs no manifest edit. For
 npm, Bun, Cargo, `pyproject.toml` (uv), Bundler and Composer the default
-[version policy](/guide/versioning/#version-policies) is `preserve`, so the
-[daily lockfile PR](/guide/lockfile-maintenance/) carries such a release.
-
-A security fix, or a release a rule
-[gives its own PR](/guide/lockfile-maintenance/#a-pr-of-its-own), is a
-lockfile-only update instead: the PR changes the lockfile and no manifest, and
-moves that package to the chosen version. The lock may also contain the
-transitive changes the new version needs, which Composer resolves with
-`--with-all-dependencies --minimal-changes`.
+[version policy](/guide/versioning/#version-policies) is `preserve`, so such a
+release becomes a lockfile-only update: the PR changes the lockfile and no
+manifest, and moves that package to the chosen version. The lock may also
+contain the transitive changes the new version needs, which Composer resolves
+with `--with-all-dependencies --minimal-changes`.
 
 - Cargo, uv and Composer are told the exact version on the command line.
 - Bundler and the Node tools cannot be. For them the Count pins the declaration to the
@@ -163,6 +159,6 @@ tool unpinned, the runner uses the version in
 
 ## Running the tools
 
-[Registry credentials](/guide/private-registries/#private-registries-in-lockfile-tools) · [Refused updates](/troubleshooting/lockfiles/#what-is-refused) · [Lockfile updates](/guide/lockfile-maintenance/)
+[Registry credentials](/guide/private-registries/#private-registries-in-lockfile-tools) · [Refused updates](/troubleshooting/lockfiles/#what-is-refused) · [Lockfile maintenance](/guide/lockfile-maintenance/)
 
 [Tool store](/internals/tools/#the-tool-store) · [Isolation](/internals/tools/#isolation) · [uv and Bundler](/internals/tools/#uv-and-bundler-run-no-repository-or-package-code) · [Process limits](/internals/tools/#process-lifetime-and-output) · [Tool caches](/internals/tools/#tool-caches)

@@ -626,7 +626,6 @@ async fn a_failed_plan_keeps_the_saved_controls() {
     let report_dep = report.package_files[0].dependencies[0].clone();
     let work = Work {
         dependencies: dependencies.into_iter().map(Dep::new).collect(),
-        evaluator: Some(Evaluator::new(&config, Default::default()).unwrap()),
         ..Work::empty(report, Some(config))
     };
     assert!(

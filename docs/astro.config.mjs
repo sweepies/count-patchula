@@ -154,7 +154,7 @@ const sidebar = [
     collapsed: true,
     items: [
       { label: "Branches and commits", slug: "guide/pull-requests" },
-      { label: "Lockfile updates", slug: "guide/lockfile-maintenance" },
+      { label: "Lockfile maintenance", slug: "guide/lockfile-maintenance" },
       { label: "Release notes", slug: "guide/release-notes" },
       { label: "Batching", slug: "guide/batch" },
       { label: "Auto-merge", slug: "guide/auto-merge" },

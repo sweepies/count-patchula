@@ -772,8 +772,6 @@ fn count_verdict(
 ) -> (patchula_manager::Dependency, patchula_lookup::Evaluation) {
     let mut count = config();
     count.defaults.wait_hours = 0;
-    // A PR of its own, so a held in-range release is reported.
-    count.defaults.group = Some(String::new());
     let read = patchula_manager::all_read(files);
     let extraction = patchula_manager::Scanner::new(&count)
         .unwrap()
@@ -1560,8 +1558,8 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
         let registry = SparseRegistry::start();
         registry
             .publish(name, Release::new("1.0.0").days(90))
-            .publish(name, Release::new("1.5.0").age(allowed))
-            .publish(name, Release::new("2.0.0").age(held));
+            .publish(name, Release::new("1.5.0").age(held))
+            .publish(name, Release::new("2.0.0").age(allowed));
         let files = project(
             (name, "*"),
             "1.0.0",
@@ -1598,7 +1596,7 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
                 );
             }
         }
-        assert_eq!(proposed, ["1.5.0"], "{value}: {:?}", verdict.updates);
+        assert_eq!(proposed, ["2.0.0"], "{value}: {:?}", verdict.updates);
         assert_eq!(
             verdict
                 .held_back
@@ -1606,7 +1604,7 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
                 .flat_map(|h| h.versions.iter())
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["2.0.0"],
+            ["1.5.0"],
             "{value}"
         );
     };
@@ -1647,8 +1645,8 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
         let registry = SparseRegistry::start();
         registry
             .publish("parity-minutes", Release::new("1.0.0").days(90))
-            .publish("parity-minutes", Release::new("1.5.0").age(2 * HOUR))
-            .publish("parity-minutes", Release::new("2.0.0").age(30 * 60));
+            .publish("parity-minutes", Release::new("1.5.0").age(30 * 60))
+            .publish("parity-minutes", Release::new("2.0.0").age(2 * HOUR));
         let files = project(
             ("parity-minutes", "*"),
             "1.0.0",
@@ -1663,13 +1661,13 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
                 .iter()
                 .flat_map(|h| h.versions.iter())
                 .collect::<Vec<_>>(),
-            [&"2.0.0".to_string()]
+            [&"1.5.0".to_string()]
         );
         assert!(
-            cargo_accepts(&registry, &owner, "parity-minutes", "2.0.0"),
+            cargo_accepts(&registry, &owner, "parity-minutes", "1.5.0"),
             "Cargo allows a 30-minute-old release under a 15-minute cooldown"
         );
-        assert!(cargo_accepts(&registry, &owner, "parity-minutes", "1.5.0"));
+        assert!(cargo_accepts(&registry, &owner, "parity-minutes", "2.0.0"));
     }
     // A month is Cargo's 2,629,746 seconds — 30.436875 days, not 30 and not
     // 31: probes either side of it, one inside the Count's round-up sliver.
@@ -1677,14 +1675,14 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
         let registry = SparseRegistry::start();
         registry
             .publish("parity-month", Release::new("1.0.0").days(90))
+            .publish("parity-month", Release::new("1.1.0").days(28))
+            .publish("parity-month", Release::new("1.2.0").days(30))
+            .publish("parity-month", Release::new("1.3.0").age(MONTH - 600))
+            .publish("parity-month", Release::new("2.0.0").age(MONTH + 600))
             .publish(
                 "parity-month",
-                Release::new("1.1.0").age(MONTH + HOUR + 600),
-            )
-            .publish("parity-month", Release::new("1.2.0").age(MONTH + 600))
-            .publish("parity-month", Release::new("1.3.0").age(MONTH - 600))
-            .publish("parity-month", Release::new("2.0.0").days(30))
-            .publish("parity-month", Release::new("3.0.0").days(28));
+                Release::new("3.0.0").age(MONTH + HOUR + 600),
+            );
         let files = project(
             ("parity-month", "*"),
             "1.0.0",
@@ -1694,6 +1692,8 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
         let (dep, verdict) = count_verdict(&files, "parity-month", &registry, now);
         // floor(2_629_746 s) rounds up to 731 h.
         assert_eq!(dep.cooldown, Some(floor("1 month", 731)));
+        // The minors are reported held; 2.0.0 is held too but the report
+        // drops it, superseded by the eligible 3.0.0 of its class.
         assert_eq!(
             verdict
                 .held_back
@@ -1701,10 +1701,10 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
                 .flat_map(|h| h.versions.iter())
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["1.2.0", "1.3.0", "2.0.0", "3.0.0"]
+            ["1.1.0", "1.2.0", "1.3.0"]
         );
         // Cargo refuses the inside releases, verbatim as the Count does.
-        for version in ["1.3.0", "2.0.0", "3.0.0"] {
+        for version in ["1.1.0", "1.2.0", "1.3.0"] {
             let (ok, output) = owner_cargo(
                 &owner,
                 &registry,
@@ -1714,18 +1714,18 @@ fn the_count_never_proposes_what_the_owners_cargo_holds_back() {
             );
             assert!(!ok && output.contains("too new"), "{version}:\n{output}");
         }
-        // 1.2.0 sits in the Count's rounded-up sliver: Cargo takes it, the
-        // Count waits another hour at most. 1.1.0 is outside both.
-        assert!(cargo_accepts(&registry, &owner, "parity-month", "1.2.0"));
+        // 2.0.0 sits in the Count's rounded-up sliver: Cargo takes it, the
+        // Count waits another hour at most. 3.0.0 is outside both.
+        assert!(cargo_accepts(&registry, &owner, "parity-month", "2.0.0"));
         assert_eq!(
             verdict
                 .updates
                 .iter()
                 .filter_map(|u| u.new_version.as_deref())
                 .collect::<Vec<_>>(),
-            ["1.1.0"]
+            ["3.0.0"]
         );
-        assert!(cargo_accepts(&registry, &owner, "parity-month", "1.1.0"));
+        assert!(cargo_accepts(&registry, &owner, "parity-month", "3.0.0"));
     }
     // `.cargo/config` at the root reads the same way by each.
     {

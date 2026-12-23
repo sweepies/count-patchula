@@ -16,7 +16,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | Overview | [Dependency dashboard](/guide/dashboard/) issue with checkboxes | Pull requests, alerts and update logs |
 | Advisories | [OSV.dev](/guide/security/), on by default; image SBOMs checked | GitHub Advisory Database; alerts in the Security tab |
 | Release-age wait | 24 hours by default ([`waitHours`](/guide/lookup-policy/#the-release-age-wait)) | `cooldown` |
-| Lockfile refresh | [Daily](/guide/lockfile-maintenance/), on by default | None |
+| Lockfile refresh | [Weekly](/guide/lockfile-maintenance/), when a rule turns it on | None |
 | Digest pins | Actions and images pinned by default | Existing pins updated; new ones not added |
 | License | MIT | Hosted service; `dependabot-core` is open source |
 

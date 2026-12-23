@@ -1,42 +1,58 @@
 ---
-title: "Lockfile updates"
-description: "One pull request a day that refreshes committed lockfiles within the ranges their manifests declare."
+title: "Lockfile maintenance"
+description: "One pull request a week that refreshes committed lockfiles within the ranges their manifests declare."
 ---
 
-Once a day, the Count refreshes a repository's committed lockfiles within the
-ranges their manifests declare. It is on by default. All of them share one PR,
-on the `patchula/lock-file-maintenance` branch: new releases of your direct
-dependencies that their ranges allow, and of the packages only a lockfile
-names. A release outside a range and a security fix get PRs of their own.
+Lockfile maintenance refreshes a repository's committed lockfiles within the
+ranges their manifests declare, including the packages only a lockfile names.
+All of them share one PR, on the `patchula/lock-file-maintenance` branch.
 
-A refresh is the `lockfile` update type, so
-[rules](/guide/rules/) decide the rest. This one merges the PR once its checks
-pass and refreshes on Mondays instead of daily:
+A refresh is the `lockfile` update type. It is off by default, and a
+[rule](/guide/rules/) turns it on:
 
 ```pkl
 rules {
   new Rule {
     select { updates { "lockfile" } }
-    apply {
-      merge = true
-      windows { new Window { cron { "0 3 * * 1" } } }
-    }
+    apply { active = true }
   }
 }
 ```
 
-To turn it off, set `active = false` in such a rule. Add `managers` to turn it
-off for one manager's lockfiles:
+It then runs weekly, on Mondays after 03:00 UTC, even if `defaults.windows` is
+more frequent. Add `merge = true` to merge the PR once its checks pass, or
+`windows` for another schedule. Add `managers` to turn it on for one manager's
+lockfiles only:
 
 ```pkl
 select { updates { "lockfile" }; managers { "cargo" } }
 ```
 
+:::caution
+Assigning `rules = new Listing { ... }` drops the built-in rule that turns
+maintenance off, so it then runs, in the windows `defaults` has or daily
+without any. Amend `rules` as above to keep the built-in ones.
+:::
+
+## Alongside regular updates {#alongside-regular-updates}
+
+Maintenance does not replace
+[in-range updates](/guide/lockfiles/#in-range-updates). A direct dependency
+still gets its own `patch`, `minor` or `major` PR, with release notes, when a
+release its range allows comes out. Weekly maintenance then picks up the rest,
+mostly transitive packages.
+
+A refresh also moves direct dependencies, so the two overlap. On a daily
+schedule, the maintenance PR and the regular PRs propose the same releases at
+the same time. Whichever merges first makes the others obsolete or rebuilds
+them, so keep maintenance less frequent than regular updates.
+
 ## Which rules apply
 
-The shared PR names no package, so a rule that selects `packages`, `dependencies`,
+A refresh names no package, so a rule that selects `packages`, `dependencies`,
 `sources`, `kinds` or `current` never applies to it, and `files` matches the
-lockfile's path. Rules without `updates` apply to it like any other update.
+lockfile's path. Rules without `updates` apply to it like any other update,
+so one that sets `active = true` turns it on too.
 An `ignore` entry or `permitted` filter does not hold a package back either:
 narrow the range in its manifest instead.
 
@@ -52,34 +68,15 @@ Since the lockfiles share a PR, it combines what the rules say about each:
 | `commitPrefix` | the first lockfile's |
 
 `group`, `versions`, `digest`, `channel`, `releaseNotes` and `bodyNotes` have
-no effect on the shared PR.
+no effect.
 
 npm, Yarn, pnpm and Bun lockfiles in one directory are refreshed together, so
 a rule that selects one of them applies to all of them.
 
-## A PR of its own {#a-pr-of-its-own}
-
-For npm, Bun, Cargo, `pyproject.toml`, Bundler, Composer and mise, a rule that sets
-`group` on a dependency's `lockfile` updates gives it a separate PR. A name
-shares the PR with that group; `""` keeps the dependency alone:
-
-```pkl
-rules {
-  new Rule {
-    select { updates { "lockfile" }; packages { "tokio" } }
-    apply { group = "" }
-  }
-}
-```
-
-The shared refresh runs each tool on the whole lockfile, so it can still move
-that dependency first. Its own PR then closes. To hold a dependency back,
-narrow the range in its manifest.
-
 ## When it runs
 
-The first run of a UTC day, or the first after a window opens, does the
-refresh. There is at most one a day. Later runs keep the open PR as it is, and
+The first run after a window opens does the refresh. With an empty `windows`
+list, the first run of each UTC day does. There is at most one a day. Later runs keep the open PR as it is, and
 rebuild it only when the base branch changes one of its lockfiles, or on every
 base change with `rebase = "behind"`. The PR closes when the base branch
 already has what it changes.

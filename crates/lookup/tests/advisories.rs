@@ -695,11 +695,11 @@ fn a_transitive_fix_is_suppressed_when_the_matched_rule_deactivates_updates() {
 
 #[test]
 fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
-    let mut config =
-        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
-    // A PR of its own, so what holds an in-range release is reported.
-    config.defaults.group = Some(String::new());
-    let eval = patchula_lookup::Evaluator::new(&config, Default::default()).unwrap();
+    let eval = patchula_lookup::Evaluator::new(
+        &patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let mut dep = dependency(Source::Crates, "time", "0.3.20", Some("0.3.20"));
     dep.cooldown = Some(patchula_manager::Cooldown {
         hours: 336,
@@ -769,8 +769,6 @@ fn a_fix_bypasses_a_committed_cargo_cooldown_and_the_proposal_says_so() {
         .find(|u| u.new_version.as_deref() == Some("0.3.23"))
         .unwrap();
     assert_eq!(fix.fixes, ["GHSA-test"]);
-    // In range or not, a fix is never left to the daily refresh.
-    assert_eq!(fix.update_type, patchula_words::Update::Patch);
     assert_eq!(
         fix.cooldown.as_deref().cloned(),
         Some(patchula_report::Cooldown {

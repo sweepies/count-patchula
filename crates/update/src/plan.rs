@@ -837,7 +837,7 @@ pub fn plan(
     let snapshot = planning.snapshot;
     each_branch(
         repo,
-        evaluator,
+        config,
         dependencies,
         snapshot,
         allow_pending,
@@ -880,15 +880,14 @@ pub struct PlanControl {
 /// controls a run would.
 pub fn plan_controls(
     repo: &Repository,
-    evaluator: &patchula_lookup::Evaluator,
+    config: &Config,
     dependencies: &[&Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
 ) -> Result<Vec<PlanControl>, PlanError> {
-    let config = evaluator.config();
     each_branch(
         repo,
-        evaluator,
+        config,
         dependencies,
         snapshot,
         allow_pending,
@@ -917,13 +916,12 @@ pub fn plan_controls(
 /// branches the plans do.
 fn each_branch<'a, T>(
     repo: &'a Repository,
-    evaluator: &patchula_lookup::Evaluator,
+    config: &Config,
     dependencies: &[&'a Dependency],
     snapshot: &Snapshot,
     allow_pending: bool,
     mut branch: impl FnMut(BranchIdentity<'a>, &str, String, &[Item<'a>]) -> Result<T, PlanError>,
 ) -> Result<Vec<T>, PlanError> {
-    let config = evaluator.config();
     let mut package_names = PackageNames::new();
     for dep in dependencies {
         package_names
@@ -959,13 +957,6 @@ fn each_branch<'a, T>(
                 .map_or(&[][..], Vec::as_slice);
             for update in &reported.updates {
                 for &dep in equivalent {
-                    // The daily refresh moves the lock to it. A rule that
-                    // cannot be evaluated already failed the lookup.
-                    if update.update_type == UpdateKind::Lockfile
-                        && evaluator.refresh_carries(dep).unwrap_or(true)
-                    {
-                        continue;
-                    }
                     // One best proposal per occurrence and track avoids overlapping edits.
                     let track = |u: &Update| match u.update_type {
                         UpdateKind::Pin => "pin",

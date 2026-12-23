@@ -76,7 +76,7 @@ A minimal config inherits the [schema defaults](/reference/configuration/).
 | Setting | Default behavior |
 |---|---|
 | Discovery | All managers use their built-in file patterns. |
-| [Versions](/guide/versioning/#version-policies) | npm, Bun, Cargo, pyproject, Bundler and Composer keep ranges, and the [daily lockfile PR](/guide/lockfile-maintenance/) moves the lock for in-range releases. Everything else is pinned exactly. |
+| [Versions](/guide/versioning/#version-policies) | npm, Bun, Cargo, pyproject, Bundler and Composer keep ranges and move the lock for in-range releases. Everything else is pinned exactly. |
 | Digests | Pin actions (`actionDigests`), images and OCI charts (`imageDigests`). |
 | [Release age](/guide/lookup-policy/) | Wait 24 hours for dated releases. |
 | [Branches](/guide/pull-requests/) | Use `patchula/` and rebase on conflicts. Updates usually get separate PRs. Pins and [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) can share branches. |
@@ -129,9 +129,10 @@ rules {
 ```
 
 :::caution
-Assigning `rules = new Listing { ... }` replaces the whole list, both built-in
-rules included: this one and the `preserve` default for npm, Bun, Cargo, pyproject,
-Bundler and Composer.
+Assigning `rules = new Listing { ... }` replaces the whole list, the built-in
+rules included: this one, the `preserve` default for npm, Bun, Cargo, pyproject,
+Bundler and Composer, and the one that keeps
+[lockfile maintenance](/guide/lockfile-maintenance/) off.
 :::
 
 Root certificates inside container images come from the image's
@@ -160,8 +161,8 @@ Limits are positive integers or `null`. Zero is rejected, because zero meaning
 :::
 
 See [branches and PRs](/guide/pull-requests/),
-[batching](/guide/batch/), [lockfiles](/guide/lockfiles/) and the daily
-[lockfile update](/guide/lockfile-maintenance/).
+[batching](/guide/batch/), [lockfiles](/guide/lockfiles/) and
+[lockfile maintenance](/guide/lockfile-maintenance/).
 
 ## Choosing files and managers
 

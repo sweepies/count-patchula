@@ -51,10 +51,9 @@ scheme without ranges, such as loose tags, rejects the filter. Manager, source,
 update and kind values are closed lists, so a typo is an error.
 
 Both adding a version pin and adding a digest count as `pin`. `lockfile` is
-the daily refresh of the lockfiles, which
-[only some selectors match](/guide/lockfile-maintenance/#which-rules-apply),
-and a release a declared range already allows, whatever the size of its step: a
-rule for `patch` updates does not match a patch that only moves a lockfile.
+[lockfile maintenance](/guide/lockfile-maintenance/), a refresh of whole
+lockfiles, which is off by default and which
+[only some selectors match](/guide/lockfile-maintenance/#which-rules-apply).
 
 ## What a rule can change
 
@@ -69,7 +68,7 @@ rule for `patch` updates does not match a patch that only moves a lockfile.
 | `labels`, `commitPrefix` | PR labels and commit message prefix |
 | `releaseNotes`, `bodyNotes` | release notes in the PR body, and extra lines of your own |
 | `waitHours` | release-age wait in whole hours; `0` turns it off |
-| `windows` | when proposals may be created; without any, at any time, and `lockfile` updates once a day |
+| `windows` | when proposals may be created; an empty list means any time, or once a day for `lockfile` updates, which are [weekly by default](/guide/lockfile-maintenance/#when-it-runs) |
 | `permitted` | a version filter targets must match, such as `"semver:^24"`. It replaces the [default prerelease policy](/guide/lookup-policy/#prereleases), so matching prereleases qualify too. |
 
 Windows are five-field cron expressions in an IANA timezone; weekdays count

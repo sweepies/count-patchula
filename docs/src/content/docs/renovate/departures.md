@@ -20,7 +20,7 @@ missing, and behavior that changes their pull requests. The
 ### No presets; explicit defaults {#explicit-defaults}
 
 - **Renovate:** Most of a typical config comes from presets such as `config:recommended`
-- **The Count:** No presets. The schema's defaults are exact versions, except that npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows leaves the manifest alone, and one daily PR moves the committed lockfiles), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
+- **The Count:** No presets. The schema's defaults are exact versions, except that npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows moves the committed lockfile and leaves the manifest alone), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
 - **Why:** Every default is visible in the schema, so a config says exactly what it changes
 
 ### Pkl packages group with their repository {#pkl-repository-groups}
@@ -207,13 +207,13 @@ The Count never bumps `_commit` on its own either, since the next `copier update
 
 See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 
-### Lockfiles are refreshed daily {#lockfile-updates}
+### Lockfile maintenance is an update type {#lockfile-updates}
 
-- **Renovate:** `lockFileMaintenance` is off by default, weekly when on, and has its own settings
-- **The Count:** a refresh is the `lockfile` update type: on by default, once a day or in your windows, and configured by rules like any other update
-- **Why:** Without it, packages only a lockfile names never move until a security fix or a direct update pulls them along
+- **Renovate:** `lockFileMaintenance` has its own settings
+- **The Count:** a refresh is the `lockfile` update type, which rules turn on and configure like any other update. Like Renovate's, it is off by default and weekly when on
+- **Why:** One set of rules covers its automerge, labels, schedule and wait
 
-See [lockfile updates](/guide/lockfile-maintenance/).
+See [lockfile maintenance](/guide/lockfile-maintenance/).
 
 ### The wait binds what a lockfile refresh locks {#lockfile-refresh-wait}
 

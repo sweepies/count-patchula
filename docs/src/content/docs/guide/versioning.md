@@ -91,12 +91,9 @@ records no lock entry for `.tool-versions`, so a partial version there updates
 to an exact pin.
 
 Under `preserve` a release the declaration already allows does not edit the
-manifest. When the manifest has a committed lockfile, the release is a
-`lockfile` update: the [daily lockfile PR](/guide/lockfile-maintenance/) moves
-the lock, so `tokio = "1"` locked at 1.39.0 still gets 1.40.0. A
-[security fix](/guide/security/), or a release a rule
-[gives its own PR](/guide/lockfile-maintenance/#a-pr-of-its-own), moves the
-lock to the chosen version and nothing else:
+manifest. When the manifest has a committed lockfile, the update moves that
+lock to the new version and nothing else, so `tokio = "1"` locked at 1.39.0
+still gets 1.40.0:
 
 | Lockfile | How the lock moves to the chosen version |
 |---|---|
@@ -107,7 +104,7 @@ lock to the chosen version and nothing else:
 | `composer.lock` | `composer update <package> --with <package>:1.40.0` |
 | `mise.lock` | The tool's entry is set to the new version, and `mise lock <tool>` fills in the rest |
 
-Such a PR, its branch and commit read like any other update (`update tokio to 1.40.0`),
+The PR, branch and commit read like any other update (`update tokio to 1.40.0`),
 and the [release-age wait](/guide/lookup-policy/#the-release-age-wait),
 windows, grouping and `permitted` all apply. The Count reads the new lock back
 and refuses to publish if it does not record the target. The version the
@@ -129,8 +126,9 @@ rules {
 ```
 
 The built-in rules come first, so a rule of yours overrides them. Assigning a
-new Listing to `rules` drops them, and with them this default and the
-[reference data](/guide/configuration/#reference-data) fast track.
+new Listing to `rules` drops them, and with them this default, the
+[reference data](/guide/configuration/#reference-data) fast track and the rule that keeps
+[lockfile maintenance](/guide/lockfile-maintenance/) off.
 
 Installed npm dependencies follow `versions`. Peer dependencies describe what consumers may use, so they are
 treated differently: a range widens at a new major (`^5` becomes
