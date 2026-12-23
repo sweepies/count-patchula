@@ -1,6 +1,6 @@
 ---
 title: "Lockfile updates"
-description: "One pull request a day that refreshes committed lockfiles within the ranges their manifests declare, and one that adds the lockfiles a repository lacks."
+description: "One pull request a day that refreshes committed lockfiles within the ranges their manifests declare."
 ---
 
 Once a day, the Count refreshes a repository's committed lockfiles within the
@@ -56,76 +56,6 @@ no effect on the shared PR.
 
 npm, Yarn, pnpm and Bun lockfiles in one directory are refreshed together, so
 a rule that selects one of them applies to all of them.
-
-## Missing lockfiles {#missing-lockfiles}
-
-A manifest that keeps its ranges needs a lockfile, or an in-range release
-reaches the project without a PR. When a project could have a lockfile and the
-repository has none, the Count makes one with the project's own tool and
-proposes it. All the missing lockfiles of a repository share one PR, on the
-`patchula/add-lockfiles` branch, apart from the daily refresh. Once it is
-merged, the daily PR keeps them current.
-
-| Project | Lockfile he adds |
-|---|---|
-| a Cargo workspace, or a package outside one | `Cargo.lock` at its root |
-| a `package.json` with dependencies | [its package manager's](#node-lockfiles), at the workspace root |
-| a `pyproject.toml` that uses uv: a `[tool.uv]` table, a `uv.toml`, the `uv_build` backend or a uv workspace | `uv.lock` at its root |
-| the topmost `composer.json` | `composer.lock` |
-| a Helm chart with dependencies | `Chart.lock`, or `requirements.lock` beside a `requirements.yaml` |
-| a Pkl project | `PklProject.deps.json` |
-
-He leaves a project alone when:
-
-- its directory already holds a lockfile of the same ecosystem, even one he
-  can't regenerate;
-- the repository's `.gitignore` files ignore the lockfile, as many libraries
-  do;
-- a setting turns its lockfile off: `package-lock=false` or `lockfile=false` in
-  `.npmrc`, `lockfile: false` in `pnpm-workspace.yaml`, `save = false` under
-  `[install.lockfile]` in `bunfig.toml`, or `managed = false` in `[tool.uv]`;
-- `exclude` covers its manifest, as the default does for examples and
-  fixtures;
-- a rule sets `active = false` for its `lockfile` updates.
-
-**Closing the PR declines.** He doesn't open it again, even for a project
-added later, until you tick it on the [dashboard](/guide/dashboard/). To
-decline for one ecosystem and keep the rest, use a rule instead. This one also
-stops the daily refresh of any `Cargo.lock` it covers:
-
-```pkl
-new Rule {
-  select { updates { "lockfile" }; managers { "cargo" } }
-  apply { active = false }
-}
-```
-
-The PR never merges itself, whatever `merge` says, because a new lockfile
-changes how a project installs: many tools and CI actions install exactly what
-the lock records once one exists, and fail when the manifest has moved on
-without it.
-
-If one lockfile can't be made, the PR adds the others and the dashboard's
-report names the one left out. He makes the open PR again once a day, which
-tries that one again. The [release-age wait](#the-release-age-wait) covers a new
-lockfile whole, so a release inside its wait holds the PR.
-
-### Which Node lockfile {#node-lockfiles}
-
-For a `package.json`, the first of these that applies names the package manager:
-
-1. a `pnpm-workspace.yaml` that covers the project, unless `packageManager`
-   beside it names another;
-2. `packageManager`, or `devEngines.packageManager`, in the workspace root's
-   `package.json` or the nearest one above it;
-3. a `.yarnrc.yml` (Yarn) or `bunfig.toml` (Bun) at the workspace root;
-4. the format of the repository's other lockfiles, if they share one. If they
-   don't, he adds none;
-5. npm.
-
-He adds no lockfile for pnpm 8 or older, which reads an older format than he
-writes, or for a pnpm project below a workspace that leaves it out, where pnpm
-installs the workspace instead. If he picks the wrong one, set `packageManager`.
 
 ## A PR of its own {#a-pr-of-its-own}
 

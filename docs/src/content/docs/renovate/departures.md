@@ -215,14 +215,6 @@ See [the release-age wait](/guide/lookup-policy/#the-release-age-wait).
 
 See [lockfile updates](/guide/lockfile-maintenance/).
 
-### Missing lockfiles are offered {#missing-lockfiles}
-
-- **Renovate:** only updates lockfiles that exist
-- **The Count:** opens one PR that adds the lockfiles a repository's Node, Cargo, uv, Composer, Helm and Pkl projects lack. Closing it declines them
-- **Why:** Ranges stay as written, so without a lockfile an in-range release arrives with no PR and no record
-
-See [missing lockfiles](/guide/lockfile-maintenance/#missing-lockfiles).
-
 ### The wait binds what a lockfile refresh locks {#lockfile-refresh-wait}
 
 - **Renovate:** `minimumReleaseAge` cannot check what `lockFileMaintenance` locks; the package manager enforces its own setting, or nothing does

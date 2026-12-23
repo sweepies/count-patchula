@@ -5,7 +5,7 @@
 //! `job()` errors and generation failures produce. Tests that run a tool
 //! live in patchula-tools.
 use super::*;
-use crate::maintenance::{LastCreation, LastRefresh, creation, maintenance, record_refresh};
+use crate::maintenance::{LastRefresh, maintenance, record_refresh};
 use crate::plan::Hold;
 use crate::pull_requests::merge_requested;
 use patchula_lockfiles::{self as contract, Ecosystem, Job, Scope};
@@ -54,7 +54,6 @@ fn repo() -> Repository {
 fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
     Snapshot {
         cargo_cooldowns: Default::default(),
-        lockable: Default::default(),
         blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
@@ -183,111 +182,6 @@ fn rules_apply_to_lockfile_updates() {
     assert!(!merges("managers { \"npm\" }"));
     assert!(!merges("packages { \"serde\" }"));
     assert!(rule("updates { \"lockfile\" }", "active = false").is_none());
-}
-
-/// The plan that creates the lockfiles of two crates, `a` without one and
-/// `b` with one, under `rules`.
-fn creation_at(rules: &str, version: &str, last: Option<&LastCreation>) -> Option<Plan> {
-    creation_on(rules, version, monday(), last, &Default::default())
-}
-fn creation_on(
-    rules: &str,
-    version: &str,
-    now: chrono::DateTime<chrono::Utc>,
-    last: Option<&LastCreation>,
-    open: &BTreeSet<String>,
-) -> Option<Plan> {
-    let manifest =
-        |version: &str| format!("[package]\nname='p'\n[dependencies]\nserde='{version}'\n");
-    let files = BTreeMap::from([
-        ("a/Cargo.toml".into(), manifest(version)),
-        ("b/Cargo.toml".into(), manifest("1")),
-        ("b/Cargo.lock".into(), "version = 4\n".into()),
-    ]);
-    let config = config_with(rules);
-    let extraction = patchula_manager::Scanner::new(&config)
-        .unwrap()
-        .extract(&patchula_manager::all_read(&files))
-        .unwrap();
-    let mut snapshot = snapshot(&files);
-    snapshot.lockable = extraction.lockable;
-    creation(
-        &repo(),
-        &Planning::new(
-            &config,
-            &extraction.dependencies.iter().collect::<Vec<_>>(),
-            &snapshot,
-        )
-        .unwrap(),
-        None,
-        now,
-        last,
-        open,
-    )
-    .unwrap()
-}
-
-/// A project without a lockfile gets one in a PR apart from the daily
-/// refresh. Closing it declines the lockfiles whatever the manifests say
-/// later, and only its owner merges it.
-#[tokio::test]
-async fn missing_lockfiles_get_a_pr_of_their_own() {
-    let plan = creation_at("defaults { merge = true }", "1", None).unwrap();
-    assert_eq!(plan.action().branch, "patchula/add-lockfiles");
-    assert_eq!(plan.action().status, BranchStatus::Planned);
-    assert!(!merge_requested(&plan));
-    let jobs: Vec<_> = plan
-        .lock_jobs()
-        .iter()
-        .map(|job| (job.directory.as_str(), job.lockfile.as_deref()))
-        .collect();
-    assert_eq!(jobs, [("a", Some("Cargo.lock"))]);
-    let edited = creation_at("", "2", None).unwrap();
-    assert_eq!(edited.update_key(), plan.update_key());
-    assert_ne!(
-        edited.input_fingerprint(),
-        plan.input_fingerprint(),
-        "a changed manifest makes the open PR's lockfile stale"
-    );
-    let off = "rules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }";
-    assert!(creation_at(off, "1", None).is_none());
-    let window = "defaults { windows { new Window { cron { \"0 3 * * 1\" } } } }";
-    assert!(creation_at(window, "1", None).unwrap().held(&Hold::Window));
-
-    // The repository ignores the lockfile: nothing to do until tomorrow, or
-    // until a manifest changes.
-    let cache = patchula_cache::Cache::open(":memory:", Default::default())
-        .await
-        .unwrap();
-    let mut current = creation_at("", "1", None).unwrap();
-    current.hold(Hold::LockfilesCurrent);
-    record_refresh(&cache, &[current], &[], monday())
-        .await
-        .unwrap();
-    let last = cache
-        .state::<LastCreation>(&crate::maintenance::refresh_scope("demo/app"))
-        .await
-        .unwrap();
-    assert!(creation_at("", "1", last.as_ref()).is_none());
-    assert!(creation_at("", "2", last.as_ref()).is_some());
-
-    // The open PR is made again on a new day, in case the last run left a
-    // lockfile out.
-    let open = BTreeSet::from(["patchula/add-lockfiles".to_owned()]);
-    let tomorrow = monday() + chrono::Duration::days(1);
-    let again = creation_on("", "1", tomorrow, last.as_ref(), &open).unwrap();
-    assert!(again.retry());
-    let mut refused = creation_at("", "1", None).unwrap();
-    refused.hold(Hold::Refused("no".into()));
-    record_refresh(&cache, &[refused], &[], monday())
-        .await
-        .unwrap();
-    let last = cache
-        .state::<LastCreation>(&crate::maintenance::refresh_scope("demo/app"))
-        .await
-        .unwrap();
-    let same_day = creation_on("", "1", monday(), last.as_ref(), &open).unwrap();
-    assert!(!same_day.retry());
 }
 
 #[test]

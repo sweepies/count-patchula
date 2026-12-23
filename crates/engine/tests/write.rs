@@ -44,14 +44,12 @@ impl Transport for Sandbox {
     }
 }
 
-/// The files every sandboxed repository starts with. No lockfile plans: a
-/// project with none would be offered one, and a refresh takes Bun's serial
-/// lock after an update's run, where waiting stops a paused clock.
+/// The files every sandboxed repository starts with.
 fn base_files() -> BTreeMap<String, String> {
     BTreeMap::from([
         (
             "patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into(),
+            "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into(),
         ),
         (
             "package.json".into(),
@@ -656,7 +654,8 @@ async fn dashboard_renames_are_preserved_and_disabling_closes_only_the_owned_iss
         fake.state().writes().is_empty(),
         "unchanged content hash must converge after one patch"
     );
-    let mut config = default_config();
+    let mut config =
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
     config.prs.dashboard = false;
     config.defaults.wait_hours = 0;
     assert!(
@@ -672,7 +671,8 @@ async fn dashboard_renames_are_preserved_and_disabling_closes_only_the_owned_iss
         "a closed dashboard is forgotten"
     );
     fake.state().log.clear();
-    let mut config = default_config();
+    let mut config =
+        patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
     config.prs.dashboard = false;
     config.defaults.wait_hours = 0;
     run(Some(config)).await.unwrap();
@@ -1324,24 +1324,9 @@ async fn manual_create_age_and_schedule_permits_do_not_authorize_fallback_mergin
     check_transcript();
 }
 
-/// The defaults, without lockfile plans, as [`base_files`] has it.
-fn default_config() -> patchula_config::Config {
+fn checkbox_config() -> patchula_config::Config {
     let mut config =
         patchula_config::load(std::path::Path::new("../../PatchulaConfig.pkl")).unwrap();
-    config.rules.push(
-        serde_json::from_value(json!({
-            "note": "",
-            "select": {"packages": [], "dependencies": [], "managers": [], "files": [],
-                "updates": ["lockfile"], "sources": [], "kinds": [], "current": null},
-            "apply": {"active": false},
-        }))
-        .unwrap(),
-    );
-    config
-}
-
-fn checkbox_config() -> patchula_config::Config {
-    let mut config = default_config();
     config.prs.dashboard = true;
     config.defaults.wait_hours = 0;
     config
@@ -3091,7 +3076,7 @@ async fn a_credential_in_a_ci_workflow_is_not_refused() {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\"; \"github-actions\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n"
+        "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\"; \"github-actions\" }\n"
             .into(),
     );
     // Built at runtime so no credential-shaped string sits in the tree.
@@ -3374,7 +3359,6 @@ async fn an_unnameable_maintenance_branch_fails_only_its_repository() {
         .unwrap()
         .with_versions_host(false);
     let mut config = checkbox_config();
-    config.rules.clear();
     config.prs.branch = format!("{}/", "a".repeat(224));
     let report = engine
         .run_at(
@@ -3502,8 +3486,7 @@ async fn lockfile_maintenance_plans_and_a_missing_runner_fails_the_branch() {
     let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
         .unwrap()
         .with_versions_host(false);
-    let mut config = checkbox_config();
-    config.rules.clear();
+    let config = checkbox_config();
     let now = "2026-10-12T01:00:00Z".parse().unwrap();
     let report = engine
         .run_at(
@@ -3772,7 +3755,7 @@ async fn a_run_stopped_after_its_banner_leaves_the_sweep_no_answer_to_skip_with(
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0\n  releaseNotes = false }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0\n  releaseNotes = false }\nmanagers = new Listing { \"npm\" }\n".into(),
     );
     let fake = sandbox(files, None, vec![]);
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
@@ -4046,7 +4029,7 @@ async fn a_policy_that_cannot_evaluate_warns_the_dependency() {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } }; new Rule { select = new Selector { packages = new Listing { \"fixture\" } }; apply = new Overrides { channel = \"lts\" } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select = new Selector { packages = new Listing { \"fixture\" } }; apply = new Overrides { channel = \"lts\" } } }\n".into(),
     );
     files.insert(
         "package.json".into(),
@@ -4205,7 +4188,7 @@ async fn races_under_the_run_are_stale_never_errors_and_the_rerun_completes() {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into(),
     );
     let fake = sandbox(files, None, vec![]);
     let (engine, cache) = raced_engine(&fake).await;
@@ -4382,7 +4365,7 @@ async fn a_repository_made_private_before_the_re_read_counts_as_private() {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true; branch = \"custom/\" }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into(),
     );
     let fake = sandbox(files, None, vec![]);
     let (engine, _cache) = raced_engine(&fake).await;
@@ -4534,7 +4517,7 @@ async fn a_stale_run_keeps_the_schedule_window_for_its_rerun() {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0; windows = new Listing { new Window { cron = new Listing { \"0 12 * * *\" }; zone = \"UTC\" } } }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0; windows = new Listing { new Window { cron = new Listing { \"0 12 * * *\" }; zone = \"UTC\" } } }\nmanagers = new Listing { \"npm\" }\n".into(),
     );
     let fake = sandbox(files, None, vec![]);
     let (engine, _cache) = raced_engine(&fake).await;
@@ -4676,7 +4659,7 @@ fn depth_files() -> BTreeMap<String, String> {
     let mut files = base_files();
     files.insert(
         "patchula.pkl".into(),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } }; new Rule { select = new Selector { packages = new Listing { \"actions/checkout\" } }; apply = new Overrides { waitHours = 2 } } }\n".into(),
+        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\nrules { new Rule { select = new Selector { packages = new Listing { \"actions/checkout\" } }; apply = new Overrides { waitHours = 2 } } }\n".into(),
     );
     files.insert(
         ".github/workflows/ci.yml".into(),
@@ -5119,6 +5102,11 @@ impl ThreeRepos {
         });
         let files = |lock: Option<(&str, &str)>| {
             let mut files = base_files();
+            // A refresh takes bun's serial lock after the update's run, and
+            // waiting for a file lock stops the paused clock.
+            files.get_mut("patchula.pkl").unwrap().push_str(
+                "rules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n",
+            );
             if let Some((directory, leaf)) = lock {
                 let manifest = files.remove("package.json").unwrap();
                 files.insert(format!("{directory}/package.json"), manifest);

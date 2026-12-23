@@ -20,7 +20,6 @@ dependency and the line it moves along:
 | new pins and digests | `patchula/pin-dependencies` |
 | a pin that fixes an advisory, or pins [reference data](/guide/configuration/#reference-data) | `patchula/pin-lodash` |
 | the daily [lockfile update](/guide/lockfile-maintenance/) | `patchula/lock-file-maintenance` |
-| the [missing lockfiles](/guide/lockfile-maintenance/#missing-lockfiles) | `patchula/add-lockfiles` |
 | the batch | `patchula/batch` |
 
 Registry-qualified packages use the package name, not the registry URL, so a
@@ -218,9 +217,6 @@ A newer version can still get a PR. Reopen the original to undo your choice
 or use the [dashboard](/guide/dashboard/) to request a new PR. Renaming a
 group or changing `prs.branch` creates a different branch identity, so a
 previously closed target can appear again.
-
-Closing the PR that [adds missing lockfiles](/guide/lockfile-maintenance/#missing-lockfiles)
-declines every missing lockfile, including those of projects added later.
 
 ### When cleanup waits
 

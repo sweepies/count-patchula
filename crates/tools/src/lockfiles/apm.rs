@@ -426,7 +426,24 @@ impl Runner {
         let kept: BTreeSet<String> = if created.is_empty() {
             BTreeSet::new()
         } else {
-            self.unignored(context.driver, clone, root, created).await?
+            let mut args = vec![
+                "-c".into(),
+                "core.excludesFile=/dev/null".into(),
+                format!("--work-tree={}", root.display()),
+                "--literal-pathspecs".into(),
+                "ls-files".into(),
+                "-z".into(),
+                "--others".into(),
+                "--exclude-standard".into(),
+                "--".into(),
+            ];
+            args.extend(created.iter().map(|path| (*path).clone()));
+            let output = self.git(context.driver, clone, args).await?;
+            output
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect()
         };
         let mut files = BTreeMap::new();
         let removed = checked_out.iter().filter(|path| {

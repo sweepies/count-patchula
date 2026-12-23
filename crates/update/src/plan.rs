@@ -173,8 +173,8 @@ pub struct Plan {
 pub(crate) enum Kind {
     /// An update plan.
     Update,
-    /// A lockfile-maintenance plan: it refreshes or creates locks rather
-    /// than moving declarations.
+    /// A lockfile-maintenance plan: it refreshes locks rather than
+    /// declarations.
     Maintenance(crate::maintenance::Upkeep),
     /// The batch PR's plan, carrying its items.
     Batch(Vec<crate::batch::Item>),
@@ -261,7 +261,7 @@ impl Plan {
             taken_back: None,
         }
     }
-    /// A lockfile-maintenance plan: the `jobs` its run owes, their
+    /// The lockfile-maintenance plan: the refresh `jobs` its run owes, their
     /// fingerprint and the policy its PR follows.
     pub(crate) fn maintenance(
         action: BranchAction,
@@ -270,8 +270,8 @@ impl Plan {
         upkeep: crate::maintenance::Upkeep,
     ) -> Self {
         Self {
-            identity: hash(upkeep.task.label().as_bytes()),
             kind: Kind::Maintenance(upkeep),
+            identity: maintenance_identity(),
             fingerprint: fingerprint.clone(),
             // The tools always run for maintenance, even with no jobs.
             stage: Stage::Built { jobs },
@@ -366,15 +366,9 @@ impl Plan {
     pub fn is_grouped(&self) -> bool {
         self.members.is_some()
     }
-    /// A lockfile-maintenance plan refreshes or creates locks rather than
-    /// moving declarations.
+    /// A lockfile-maintenance plan refreshes locks rather than declarations.
     pub fn is_maintenance(&self) -> bool {
         self.upkeep().is_some()
-    }
-    /// Whether the plan creates missing lockfiles.
-    pub fn creates_lockfiles(&self) -> bool {
-        self.upkeep()
-            .is_some_and(|upkeep| upkeep.task == crate::maintenance::Task::Create)
     }
     /// The policy a lockfile-maintenance plan's PR follows.
     pub(crate) fn upkeep(&self) -> Option<&crate::maintenance::Upkeep> {
@@ -452,15 +446,9 @@ impl Plan {
     /// new occurrence.
     pub fn update_key(&self) -> String {
         if let Some(upkeep) = self.upkeep() {
-            use crate::maintenance::Task;
-            return match &upkeep.task {
-                Task::Refresh { period } => {
-                    hash(format!("maintenance:{period}:{}", self.input_fingerprint).as_bytes())
-                }
-                // Closing the PR declines every lockfile it would create,
-                // whichever those are later.
-                Task::Create => self.identity.clone(),
-            };
+            return hash(
+                format!("maintenance:{}:{}", upkeep.period, self.input_fingerprint).as_bytes(),
+            );
         }
         update_key(&self.action.branch, &self.changes)
     }
@@ -624,7 +612,6 @@ impl Plan {
             public_only: &snapshot.public_only,
             cargo_cooldowns: &snapshot.cargo_cooldowns,
             maintenance: self.is_maintenance(),
-            creates: self.creates_lockfiles(),
         })
     }
     /// A finished run's files join the plan, or its failure becomes the
@@ -798,14 +785,10 @@ const _: () = assert!(
     MAINTENANCE_LABEL.len() >= crate::batch::LABEL.len()
         && MAINTENANCE_LABEL.len() + 1 + COLLISION_HASH_LEN <= patchula_config::BRANCH_LABEL_ROOM
 );
-/// The label of the branch that creates missing lockfiles.
-pub(crate) const CREATION_LABEL: &str = "add-lockfiles";
-/// Whether `identity`, a branch's as its ownership marker names it, is a
-/// lockfile-maintenance branch's.
-pub(crate) fn maintenance_identity(identity: &str) -> bool {
-    [MAINTENANCE_LABEL, CREATION_LABEL]
-        .iter()
-        .any(|label| hash(label.as_bytes()) == identity)
+/// The lockfile-maintenance branch's identity hash, as its ownership marker
+/// names it.
+pub(crate) fn maintenance_identity() -> String {
+    hash(MAINTENANCE_LABEL.as_bytes())
 }
 /// Readable branch labels; repository planning resolves manager collisions.
 pub fn branch_name(prefix: &str, label: &str) -> Result<String, PlanError> {

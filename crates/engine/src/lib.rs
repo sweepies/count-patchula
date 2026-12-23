@@ -1779,7 +1779,7 @@ mod tests {
         for (path, text) in [
             (
                 "patchula.pkl",
-                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\nrules { new Rule { select { updates { \"lockfile\" }; managers { \"npm\" } } apply { active = false } } }\n",
+                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\n",
             ),
             (
                 "package.json",

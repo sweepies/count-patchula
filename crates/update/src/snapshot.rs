@@ -28,10 +28,6 @@ pub struct Snapshot {
     /// cooldown, for the lockfile run's Cargo environment.
     #[serde(default)]
     pub cargo_cooldowns: BTreeMap<String, patchula_manager::CargoCooldown>,
-    /// The lockfile each project has or would have, for the managers whose
-    /// missing lockfiles the Count creates.
-    #[serde(default)]
-    pub lockable: patchula_manager::Lockable,
 }
 /// A file read at a blob whose text the snapshot does not keep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,11 +94,6 @@ impl Snapshot {
             )
         }));
         moved
-    }
-    /// The blob SHA of a file the extraction read.
-    pub(crate) fn sha(&self, path: &str) -> Option<&str> {
-        let file = self.files.get(path).map(|file| file.sha.as_str());
-        file.or_else(|| self.blobs.get(path).map(|blob| blob.sha.as_str()))
     }
     /// Whether the extraction read `path`, with or without keeping its
     /// text.

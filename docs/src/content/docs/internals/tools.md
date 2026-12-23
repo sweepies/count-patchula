@@ -38,10 +38,6 @@ Lockfile jobs use separate temporary trees from a persistent partial clone.
 APM runs in a tree of its own, since it reads and writes the project's
 harness folders, which no other tool should see; see
 [APM](/ecosystems/apm/#lockfile).
-A job that creates a missing lockfile runs in the same trees. Its checkout also
-holds the repository's `.gitignore` files, and Git says whether they ignore the
-lockfile before the tool runs. When such a job fails, the tree goes back to
-what it was and the other jobs of the plan still publish.
 Checkout operations take turns, and each fetches the files the clone lacks
 together. Each fetch leaves a pack in the clone; Git merges them during a
 fetch that leaves more than 50. Regeneration runs in parallel up to one

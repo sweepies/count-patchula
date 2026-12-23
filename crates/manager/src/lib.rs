@@ -30,7 +30,6 @@ mod hashing;
 pub use hashing::{hash, hash_json};
 pub mod helm;
 mod images;
-mod lockable;
 mod locked;
 mod via;
 pub use via::Via;
@@ -68,7 +67,7 @@ use patchula_config::{Config, PackageId, Registry};
 use patchula_report::{Scope, Warning};
 use patchula_words::{DependencyKind, Manager, Scheme, Source};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
@@ -470,8 +469,6 @@ pub(crate) fn ends_with_lowercase(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len()
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
-/// Lockfiles by path, each with the manager whose projects it locks.
-pub type Lockable = BTreeSet<(Manager, String)>;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Extraction {
     pub dependencies: Vec<Dependency>,
@@ -495,10 +492,6 @@ pub struct Extraction {
     /// cooldown, kept for the lockfile run's Cargo environment.
     #[serde(default)]
     pub cargo_cooldowns: BTreeMap<String, CargoCooldown>,
-    /// The lockfile each project that declares dependencies has or would
-    /// have, for the managers whose missing lockfiles the Count creates.
-    #[serde(default)]
-    pub lockable: Lockable,
 }
 /// A declaration the Count found but cannot read as a version, such as an
 /// image built from a variable. Unlike a warning, it leaves branch cleanup on.
@@ -1044,7 +1037,6 @@ impl Scanner {
                 finish(&mut result)?;
             }
         }
-        lockable::add(files, &mut result);
         for (path, text) in files {
             if let Some(flag) = public::verdict(path, text, files) {
                 result.public_only.insert(path.clone(), flag);

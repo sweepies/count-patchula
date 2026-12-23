@@ -540,23 +540,39 @@ pub(crate) fn discover(path: &str, files: &Files, locks: &mut Locks) -> Discover
         }
     }
     let project_dir = dirs[0];
-    // uv locks a workspace at its root. A member's own `uv.lock` is left over
-    // from before it joined.
-    let root = uv_root(&dirs, |dir| {
+    // uv locks a workspace at its root: the nearest one whose `members` name
+    // the project and whose `exclude` leaves it in. A member's own `uv.lock`
+    // is left over from before it joined.
+    let workspace = |dir: &str| -> Option<&UvWorkspace> {
         pyprojects.iter().find_map(|(d, loaded)| match loaded {
             Loaded::Read(PyprojectFile {
                 tool: Strict(Some(tools)),
             }) if *d == dir => tools.uv.as_ref()?.0.as_ref()?.workspace.as_ref(),
             _ => None,
         })
-    })
-    .unwrap_or_else(|dir| {
-        origins.uncertain.push(unreadable(format!(
-            "workspace globs in {}",
-            join(dir, "pyproject.toml")
-        )));
-        None
-    });
+    };
+    let root = dirs
+        .iter()
+        .find_map(|dir| Some((*dir, workspace(dir)?)))
+        .and_then(|(dir, workspace)| {
+            if dir == project_dir {
+                return Some(dir);
+            }
+            let member = project_dir
+                .strip_prefix(dir)
+                .map_or(project_dir, |rest| rest.trim_start_matches('/'));
+            match membership(workspace, member) {
+                Some(true) => Some(dir),
+                Some(false) => None,
+                None => {
+                    origins.uncertain.push(unreadable(format!(
+                        "workspace globs in {}",
+                        join(dir, "pyproject.toml")
+                    )));
+                    None
+                }
+            }
+        });
     let uv_lock = join(root.unwrap_or(project_dir), "uv.lock");
     let poetry_lock = join(project_dir, "poetry.lock");
     let pylock = join(project_dir, "pylock.toml");
@@ -588,66 +604,6 @@ pub(crate) fn discover(path: &str, files: &Files, locks: &mut Locks) -> Discover
     Discovery {
         origins,
         resolved_lock,
-    }
-}
-
-/// The root of the uv workspace that `dirs[0]`, with the directories above it
-/// after it, belongs to: the nearest one whose `members` name the project and
-/// whose `exclude` leaves it in. `Err` with the workspace's directory when the
-/// Count cannot read its globs.
-fn uv_root<'a, 'w>(
-    dirs: &[&'a str],
-    workspace: impl Fn(&str) -> Option<&'w UvWorkspace>,
-) -> Result<Option<&'a str>, &'a str> {
-    let project_dir = dirs[0];
-    let Some((dir, workspace)) = dirs.iter().find_map(|dir| Some((*dir, workspace(dir)?))) else {
-        return Ok(None);
-    };
-    if dir == project_dir {
-        return Ok(Some(dir));
-    }
-    let member = project_dir
-        .strip_prefix(dir)
-        .map_or(project_dir, |rest| rest.trim_start_matches('/'));
-    match membership(workspace, member) {
-        Some(member) => Ok(member.then_some(dir)),
-        None => Err(dir),
-    }
-}
-
-/// The `uv.lock` the project at `path` would have, when the project shows
-/// that it uses uv: a `[tool.uv]` table, a `uv.toml`, uv's own build backend
-/// or its place in a uv workspace. `None` when uv does not manage it, or when
-/// the Count cannot read what says so.
-pub(crate) fn uv_lock(path: &str, files: &Files) -> Option<String> {
-    let dirs = ancestors(path);
-    let settings: Vec<(&str, UvSettings)> = dirs
-        .iter()
-        .filter_map(
-            |dir| match load::<PyprojectFile>(files, &join(dir, "pyproject.toml"))? {
-                Loaded::Read(PyprojectFile {
-                    tool: Strict(Some(tools)),
-                }) => Some((*dir, tools.uv?.0?)),
-                _ => None,
-            },
-        )
-        .collect();
-    let of = |dir: &str| settings.iter().find(|(d, _)| *d == dir).map(|(_, uv)| uv);
-    let root = uv_root(&dirs, |dir| of(dir)?.workspace.as_ref()).ok()?;
-    let project_dir = dirs[0];
-    let own = of(project_dir);
-    if own.is_some_and(|uv| uv.rest.get("managed") == Some(&Value::Bool(false))) {
-        return None;
-    }
-    let Loaded::Read(document) = load::<Value>(files, &join(project_dir, "pyproject.toml"))? else {
-        return None;
-    };
-    let built = document.pointer("/build-system/build-backend") == Some(&"uv_build".into());
-    let uses = own.is_some() || built || files.contains_key(&join(project_dir, "uv.toml"));
-    match root {
-        Some(root) => Some(join(root, "uv.lock")),
-        // uv locks no `pyproject.toml` without a project or a workspace.
-        None => (uses && document.get("project").is_some()).then(|| join(project_dir, "uv.lock")),
     }
 }
 

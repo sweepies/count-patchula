@@ -130,8 +130,7 @@ transitive changes the new version needs, which Composer resolves with
   version for its dependencies and gets no lock-only update; a root with its own
   `[package]` always counts that package's dependencies, members or not.
 - Without a committed lockfile there is nothing to change, so the release is
-  not an update. For some managers the Count
-  [offers to add the lockfile](/guide/lockfile-maintenance/#missing-lockfiles).
+  not an update.
 
 ## Which tool version
 

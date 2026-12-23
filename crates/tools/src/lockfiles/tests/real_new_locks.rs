@@ -223,16 +223,6 @@ async fn real_helm_regenerates_chart_lock() {
         "{:?}",
         p.contents().keys()
     );
-    // A chart without a lock gets the one Helm writes itself.
-    let unlocked = BTreeMap::from([("Chart.yaml".to_string(), chart(&base, "1.0.0"))]);
-    let executor = fixture(unlocked.clone(), false, true);
-    let (p, warnings) = create(&unlocked, &[(Manager::Helm, "Chart.lock")], executor).await;
-    assert_eq!(
-        p.contents().keys().collect::<Vec<_>>(),
-        ["Chart.lock"],
-        "{:?} {warnings:?}",
-        p.action()
-    );
     // Maintenance resolves what the lock records: nothing to publish.
     let p = run(&files, &[], Vec::new(), Vec::new(), true).await;
     assert!(
