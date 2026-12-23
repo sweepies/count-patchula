@@ -69,7 +69,7 @@ impl Depends {
     /// depends on everything.
     pub(crate) fn of_pr(body: &str) -> Self {
         if markers::ownership_marker(body)
-            .is_some_and(|m| m.identity == crate::plan::maintenance_identity())
+            .is_some_and(|m| crate::plan::maintenance_identity(&m.identity))
         {
             return Self::Extraction;
         }

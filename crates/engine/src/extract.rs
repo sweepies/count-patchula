@@ -112,6 +112,7 @@ impl Engine {
             blobs: BTreeMap::new(),
             public_only: extraction.public_only.clone(),
             cargo_cooldowns: extraction.cargo_cooldowns.clone(),
+            lockable: extraction.lockable.clone(),
         };
         snapshot.keep_read_texts(&extraction.dependencies);
         Ok(Ok(Extracted {

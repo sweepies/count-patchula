@@ -265,9 +265,11 @@ impl Bodies<'_> {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(
-                "The Count refreshed these lockfiles within the ranges their manifests declare.\n",
-            );
+            text.push_str(if plan.creates_lockfiles() {
+                "The Count found projects with no lockfile and made them one. Merge this and he keeps them fresh; close it and he offers no more.\n"
+            } else {
+                "The Count refreshed these lockfiles within the ranges their manifests declare.\n"
+            });
             // The lists take what `TABLE_CAP` leaves after the text so far.
             let mut lists = crate::body::Body::new(TABLE_CAP, text.len());
             for file in &plan.action().files {

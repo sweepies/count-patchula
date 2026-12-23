@@ -887,6 +887,7 @@ mod tests {
         let text = "{\"shared\":\"1.0.0\"}";
         let snapshot = Snapshot {
             cargo_cooldowns: Default::default(),
+            lockable: Default::default(),
             blobs: Default::default(),
             paths: BTreeSet::from(["package.json".to_string()]),
             files: BTreeMap::from([(

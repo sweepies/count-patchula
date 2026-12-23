@@ -698,7 +698,8 @@ impl Write<'_> {
         }
     }
 
-    /// The lockfile-maintenance plan, when the repository has one. A planning failure
+    /// The plans that refresh and create lockfiles, when the repository has
+    /// work for them. A planning failure
     /// comes from this repository's config and fails only the repository
     /// (`Err`); a cache failure fails the run (the outer `Err`).
     async fn maintenance(
@@ -710,27 +711,33 @@ impl Write<'_> {
         since: Option<chrono::DateTime<chrono::Utc>>,
         inventory: Option<&Inventory>,
     ) -> Result<std::result::Result<(), StepFailure>> {
-        use patchula_update::maintenance::{LastRefresh, maintenance, refresh_scope};
-        let last = self
-            .engine
-            .cache
-            .state::<LastRefresh>(&refresh_scope(&repo.repository))
-            .await?;
+        use patchula_update::maintenance::{
+            LastCreation, LastRefresh, creation, maintenance, refresh_scope,
+        };
+        let scope = refresh_scope(&repo.repository);
+        let last = self.engine.cache.state::<LastRefresh>(&scope).await?;
+        let created = self.engine.cache.state::<LastCreation>(&scope).await?;
         let open: std::collections::BTreeSet<String> = inventory
             .map(|inventory| inventory.pull_requests(&repo.repository))
             .unwrap_or_default()
             .into_iter()
             .map(|pr| pr.pr.head.branch)
             .collect();
-        let mut plan = match maintenance(repo, planning, since, self.now, last.as_ref(), &open) {
-            Ok(plan) => plan,
-            Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
-        };
-        if let Some(plan) = plan
-            .as_mut()
+        let mut planned = Vec::new();
+        for plan in [
+            maintenance(repo, planning, since, self.now, last.as_ref(), &open),
+            creation(repo, planning, since, self.now, created.as_ref(), &open),
+        ] {
+            match plan {
+                Ok(plan) => planned.extend(plan),
+                Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
+            }
+        }
+        for plan in planned
+            .iter_mut()
             .filter(|plan| !plan.retry() && open.contains(&plan.action().branch))
-            && let Some(tree) = tree
         {
+            let Some(tree) = tree else { break };
             // The listing extraction read, which the cache answers again.
             // The snapshot names only the files extraction reads, and many
             // lockfiles are not among them.
@@ -745,7 +752,7 @@ impl Write<'_> {
                 Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
             }
         }
-        plans.extend(plan);
+        plans.extend(planned);
         Ok(Ok(()))
     }
 

@@ -2,7 +2,9 @@ use super::*;
 use patchula_http::{Exchange, Transport};
 use patchula_process::{CommandSpec, Failure};
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository, Update};
-use patchula_update::maintenance::{LastRefresh, maintenance, record_refresh, refresh_scope};
+use patchula_update::maintenance::{
+    LastRefresh, creation, maintenance, record_refresh, refresh_scope,
+};
 use patchula_update::testing::Draft;
 use patchula_update::{Hold, Plan, Snapshot, blob_sha};
 use std::{future::Future, pin::Pin, sync::Mutex};
@@ -248,6 +250,19 @@ impl Executor for Fixture {
                         .find(|(_, content)| blob_sha(content) == *oid)
                         .expect("a listed blob");
                     return Ok(content.clone().into_bytes());
+                }
+                // The new files no line of the root's `.gitignore` names.
+                if spec.args.iter().any(|s| s == "--exclude-standard") {
+                    let ignored = self.files.get(".gitignore").map_or("", String::as_str);
+                    return Ok(spec
+                        .args
+                        .iter()
+                        .skip_while(|arg| *arg != "--")
+                        .skip(1)
+                        .filter(|path| !ignored.lines().any(|line| line == path.as_str()))
+                        .map(|path| format!("{path}\0"))
+                        .collect::<String>()
+                        .into_bytes());
                 }
                 if spec.args.iter().any(|s| s == "checkout") {
                     let root = Path::new(
@@ -804,6 +819,7 @@ fn repo() -> Repository {
 fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
     Snapshot {
         cargo_cooldowns: Default::default(),
+        lockable: Default::default(),
         blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
@@ -1628,6 +1644,173 @@ async fn maintenance_refreshes_node_lockfiles_within_the_manifest_ranges() {
                 && starts(command, &["bun", "install", "--cwd"])
                 && contains(command, &["--lockfile-only", "--ignore-scripts"])),
         "missing bun command {commands:?}"
+    );
+}
+
+/// The plan that creates `locks` in a repository of `files`, run through
+/// `executor`'s tools, and what the run warned about.
+async fn create(
+    files: &BTreeMap<String, String>,
+    locks: &[(Manager, &str)],
+    executor: Arc<Fixture>,
+) -> (Plan, Vec<String>) {
+    let mut snapshot = snapshot(files);
+    snapshot.lockable = locks
+        .iter()
+        .map(|(manager, path)| (*manager, (*path).to_owned()))
+        .collect();
+    let config = config();
+    let planning = patchula_update::Planning::new(&config, &[], &snapshot).unwrap();
+    let mut p = creation(
+        &repo(),
+        &planning,
+        None,
+        monday(),
+        None,
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let runner = test_runner(temp.path(), executor);
+    let warnings = patchula_update::lock_all(
+        &runner,
+        std::slice::from_mut(&mut p),
+        &snapshot,
+        &config,
+        &|| {},
+    )
+    .await;
+    (p, warnings)
+}
+
+/// A lockfile that cannot be created leaves the others in the PR and is
+/// reported; one the repository ignores is not made at all.
+#[tokio::test]
+async fn each_missing_lockfile_is_created_alone() {
+    let mut files = BTreeMap::from([
+        (
+            "Cargo.toml".to_owned(),
+            "[package]\nname='p'\nversion='1.0.0'\n".to_owned(),
+        ),
+        (
+            "py/pyproject.toml".to_owned(),
+            "[project]\nname='p'\ndynamic=['version']\n[tool.uv]\n".to_owned(),
+        ),
+    ]);
+    let locks = [
+        (Manager::Cargo, "Cargo.lock"),
+        (Manager::Pyproject, "py/uv.lock"),
+    ];
+    let executor = fixture(files.clone(), false, false);
+    let (p, warnings) = create(&files, &locks, executor).await;
+    assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
+    assert_eq!(p.contents().keys().collect::<Vec<_>>(), ["Cargo.lock"]);
+    assert!(
+        warnings.iter().any(|w| w.contains("dynamic metadata")),
+        "{warnings:?}"
+    );
+
+    files.insert(".gitignore".to_owned(), "Cargo.lock\n".to_owned());
+    let executor = fixture(files.clone(), false, false);
+    let (p, _) = create(&files, &locks[..1], executor.clone()).await;
+    assert_already_current(&p);
+    let calls = executor.calls.lock().unwrap();
+    assert!(
+        !recorded(&calls)
+            .iter()
+            .any(|(_, args)| starts(args, &["cargo"])),
+        "{calls:?}"
+    );
+}
+
+/// The real tools write a lockfile where the project has none.
+#[tokio::test]
+async fn real_tools_create_a_missing_lockfile() {
+    for (manager, manifest, text, lock, shows) in [
+        (
+            Manager::Cargo,
+            "Cargo.toml",
+            "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[dependencies]\noffline-patch-fixture='1'\n",
+            "Cargo.lock",
+            "version = \"1.0.1\"",
+        ),
+        (
+            Manager::Pyproject,
+            "pyproject.toml",
+            "[project]\nname = \"fixture\"\nversion = \"1.0.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n[tool.uv]\n",
+            "uv.lock",
+            "name = \"fixture\"",
+        ),
+        (
+            Manager::Composer,
+            "composer.json",
+            "{\n    \"name\": \"demo/app\",\n    \"repositories\": [{\"packagist.org\": false}],\n    \"require\": {}\n}\n",
+            "composer.lock",
+            "content-hash",
+        ),
+    ] {
+        let files = BTreeMap::from([
+            (manifest.to_owned(), text.to_owned()),
+            ("src/lib.rs".to_owned(), "// fixture\n".to_owned()),
+        ]);
+        let executor = fixture(files.clone(), false, true);
+        let (p, warnings) = create(&files, &[(manager, lock)], executor).await;
+        assert_eq!(
+            p.action().status,
+            BranchStatus::Planned,
+            "{:?} {warnings:?}",
+            p.action()
+        );
+        assert_eq!(p.contents().keys().collect::<Vec<_>>(), [lock]);
+        assert!(p.contents()[lock].contains(shows), "{}", p.contents()[lock]);
+    }
+}
+
+/// Git itself reads the ignore rules: patterns, a file's own directory and
+/// a later line that takes a path back.
+#[tokio::test]
+async fn real_git_says_which_new_files_a_repository_ignores() {
+    let temp = tempfile::tempdir().unwrap();
+    let runner = Runner::new(temp.path().join("worktrees"), "offline-installation");
+    let driver = temp.path().join("driver");
+    let clone = temp.path().join("clone");
+    let root = temp.path().join("tree");
+    std::fs::create_dir_all(&driver).unwrap();
+    runner
+        .git(
+            &driver,
+            &clone,
+            vec!["init".into(), "--bare".into(), clone.display().to_string()],
+        )
+        .await
+        .unwrap();
+    for (path, text) in [
+        (".gitignore", "*.lock\n!app/Cargo.lock\n"),
+        ("lib/.gitignore", "/composer.lock\n"),
+        ("Cargo.lock", ""),
+        ("app/Cargo.lock", ""),
+        ("lib/composer.lock", ""),
+        ("app/Chart.lock", ""),
+        ("PklProject.deps.json", ""),
+    ] {
+        write(&root, path, text).unwrap();
+    }
+    let new = [
+        "Cargo.lock",
+        "app/Cargo.lock",
+        "app/Chart.lock",
+        "lib/composer.lock",
+        "PklProject.deps.json",
+    ]
+    .map(str::to_owned);
+    let kept = runner
+        .unignored(&driver, &clone, &root, &new)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["PklProject.deps.json", "app/Cargo.lock"]
     );
 }
 
@@ -6197,6 +6380,7 @@ async fn gradle_wrapper_checksums_follow_the_distribution() {
         config: &config,
         versions: &versions,
         maintenance: false,
+        creates: false,
         public: false,
     };
     runner.gradle_wrapper(context()).await.unwrap();
