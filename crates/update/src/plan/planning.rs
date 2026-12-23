@@ -188,6 +188,15 @@ fn rules_apply_to_lockfile_updates() {
 /// The plan that creates the lockfiles of two crates, `a` without one and
 /// `b` with one, under `rules`.
 fn creation_at(rules: &str, version: &str, last: Option<&LastCreation>) -> Option<Plan> {
+    creation_on(rules, version, monday(), last, &Default::default())
+}
+fn creation_on(
+    rules: &str,
+    version: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    last: Option<&LastCreation>,
+    open: &BTreeSet<String>,
+) -> Option<Plan> {
     let manifest =
         |version: &str| format!("[package]\nname='p'\n[dependencies]\nserde='{version}'\n");
     let files = BTreeMap::from([
@@ -211,9 +220,9 @@ fn creation_at(rules: &str, version: &str, last: Option<&LastCreation>) -> Optio
         )
         .unwrap(),
         None,
-        monday(),
+        now,
         last,
-        &Default::default(),
+        open,
     )
     .unwrap()
 }
@@ -261,6 +270,24 @@ async fn missing_lockfiles_get_a_pr_of_their_own() {
         .unwrap();
     assert!(creation_at("", "1", last.as_ref()).is_none());
     assert!(creation_at("", "2", last.as_ref()).is_some());
+
+    // The open PR is made again on a new day, in case the last run left a
+    // lockfile out.
+    let open = BTreeSet::from(["patchula/add-lockfiles".to_owned()]);
+    let tomorrow = monday() + chrono::Duration::days(1);
+    let again = creation_on("", "1", tomorrow, last.as_ref(), &open).unwrap();
+    assert!(again.retry());
+    let mut refused = creation_at("", "1", None).unwrap();
+    refused.hold(Hold::Refused("no".into()));
+    record_refresh(&cache, &[refused], &[], monday())
+        .await
+        .unwrap();
+    let last = cache
+        .state::<LastCreation>(&crate::maintenance::refresh_scope("demo/app"))
+        .await
+        .unwrap();
+    let same_day = creation_on("", "1", monday(), last.as_ref(), &open).unwrap();
+    assert!(!same_day.retry());
 }
 
 #[test]

@@ -102,8 +102,9 @@ changes how a project installs: many tools and CI actions install exactly what
 the lock records once one exists, and fail when the manifest has moved on
 without it.
 
-If one lockfile can't be made, the PR adds the others and names the one it
-left out. The [release-age wait](#the-release-age-wait) covers a new
+If one lockfile can't be made, the PR adds the others and the dashboard's
+report names the one left out. He makes the open PR again once a day, which
+tries that one again. The [release-age wait](#the-release-age-wait) covers a new
 lockfile whole, so a release inside its wait holds the PR.
 
 ## A PR of its own {#a-pr-of-its-own}

@@ -226,7 +226,9 @@ pub fn maintenance(
 /// the rules leave active. It stands while one is missing, since the PR's
 /// owner declines the lockfiles by closing it. `last` is what the last run of
 /// its tools came to: a refusal, or nothing to create because the repository
-/// ignores the lockfiles, stands for the day unless the manifests change.
+/// ignores the lockfiles, stands for the day unless the manifests change. An
+/// open PR is made again each day, for the lockfiles its last run could not
+/// make and the ones the repository ignores since.
 pub fn creation(
     repository: &Repository,
     planning: &Planning<'_>,
@@ -266,7 +268,8 @@ pub fn creation(
         Some(Outcome::Published) | None => None,
     };
     let branch = branch_name(&config.prs.branch, crate::plan::CREATION_LABEL)?;
-    let waits = !open.contains(&branch) && !active.open(since, now);
+    let open = open.contains(&branch);
+    let waits = !open && !active.open(since, now);
     let mut plan = active.plan(
         repository,
         branch,
@@ -279,6 +282,9 @@ pub fn creation(
     }
     if let Some(reason) = refusal {
         plan.hold(Hold::Refused(reason));
+    }
+    if open && last.is_none() {
+        plan.request_retry();
     }
     Ok(Some(plan))
 }
