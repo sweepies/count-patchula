@@ -7,7 +7,7 @@ use patchula_datasource::Client;
 use patchula_http::{Exchange, Response, Transport};
 use patchula_notes::{
     Links, Notes, Repository, Section, fit, inert, parse_changelog, parse_go_history,
-    parse_release_sgml, sanitise,
+    parse_release_sgml, render_changes, sanitise,
 };
 use patchula_words::Source;
 use serde_json::{Value, json};
@@ -2312,6 +2312,22 @@ fn a_charts_own_changes_render_without_a_source() {
             .render("app", patchula_notes::Naming::Only, 12_000)
             .contains("<details>")
     );
+}
+
+#[test]
+fn artifact_hub_changes_render_as_grouped_lists() {
+    assert_eq!(render_changes("- One\n- Two\n").unwrap(), "- One\n- Two\n");
+    assert_eq!(
+        render_changes("- kind: security\n  description: CVE fix\n- Untyped\n- kind: bogus\n  description: Unknown kind\n").unwrap(),
+        "- Untyped\n- Unknown kind\n\n### Security\n\n- CVE fix\n"
+    );
+    // Links must be plain web URLs; parentheses cannot end the Markdown link.
+    assert_eq!(
+        render_changes("- kind: changed\n  description: X\n  links:\n    - name: bad\n      url: javascript:alert(1)\n    - url: https://example.com/a_(b)\n").unwrap(),
+        "### Changed\n\n- X ([example.com](https://example.com/a_%28b%29))\n"
+    );
+    assert_eq!(render_changes("not: a list"), None);
+    assert_eq!(render_changes("- kind: added\n  description: '  '\n"), None);
 }
 
 #[test]
