@@ -24,6 +24,10 @@ right after the opening line, before every other section: one entry per
 breaking change, saying what changed, who it affects (CLI users, App
 server operators, repository config) and exactly what to do to upgrade.
 Never fold a breaking change into the features or fixes lists.
+
+A pull request's description may be corrected after it merged, when later work
+changed what ships. Where a commit message and its pull request's title or
+description disagree, the pull request is right.
 """
 
 # PRs that only rework or revert work added since the latest release carry
