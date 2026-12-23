@@ -229,7 +229,14 @@ impl Write<'_> {
             }
         };
         if let Err(failure) = self
-            .maintenance(repo, &planning, &mut plans, since, inventory)
+            .maintenance(
+                repo,
+                work.tree.as_deref(),
+                &planning,
+                &mut plans,
+                since,
+                inventory,
+            )
             .await?
         {
             failed(repo, failure);
@@ -697,6 +704,7 @@ impl Write<'_> {
     async fn maintenance(
         &self,
         repo: &Repository,
+        tree: Option<&str>,
         planning: &Planning<'_>,
         plans: &mut Vec<Plan>,
         since: Option<chrono::DateTime<chrono::Utc>>,
@@ -714,10 +722,30 @@ impl Write<'_> {
             .into_iter()
             .map(|pr| pr.pr.head.branch)
             .collect();
-        match maintenance(repo, planning, since, self.now, last.as_ref(), &open) {
-            Ok(plan) => plans.extend(plan),
+        let mut plan = match maintenance(repo, planning, since, self.now, last.as_ref(), &open) {
+            Ok(plan) => plan,
             Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
+        };
+        if let Some(plan) = plan
+            .as_mut()
+            .filter(|plan| !plan.retry() && open.contains(&plan.action().branch))
+            && let Some(tree) = tree
+        {
+            // The listing extraction read, which the cache answers again.
+            // The snapshot names only the files extraction reads, and many
+            // lockfiles are not among them.
+            match self.engine.github.tree(&repo.repository, tree).await {
+                Ok(entries) => plan.read_base(
+                    entries
+                        .into_iter()
+                        .filter(|entry| entry.kind == "blob")
+                        .map(|entry| (entry.path, entry.sha))
+                        .collect(),
+                ),
+                Err(error) => return Ok(Err(StepFailure::Repo(error.to_string()))),
+            }
         }
+        plans.extend(plan);
         Ok(Ok(()))
     }
 

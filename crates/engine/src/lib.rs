@@ -238,6 +238,9 @@ struct Work {
     /// The repository's visibility as GitHub reported it; `None` when it
     /// was not read, which counts as private.
     private: Option<bool>,
+    /// The SHA of the tree the repository was scanned at; `None` when it was
+    /// not read from GitHub.
+    tree: Option<String>,
     /// A local directory rather than a GitHub repository.
     local: bool,
     /// What the lookup read for the repository, when the run built its
@@ -317,6 +320,7 @@ impl Work {
             per_hour_due: None,
             refresh_due: None,
             private: None,
+            tree: None,
             inputs: None,
             local: false,
             reused: BTreeMap::new(),
@@ -1375,6 +1379,7 @@ impl Engine {
             )
             .await?;
         work.private = head.private;
+        work.tree = Some(head.tree);
         Ok(work)
     }
     /// A repository read from disk: the same config discovery, file selection

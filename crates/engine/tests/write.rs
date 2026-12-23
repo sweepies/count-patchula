@@ -2190,8 +2190,12 @@ impl patchula_process::Executor for ActionsTools {
 }
 
 /// [`ActionsTools`] with aube, which leaves `lock` as the regenerated
-/// `package-lock.json`, and counts its runs.
-struct NodeTools(ActionsTools, Arc<std::sync::atomic::AtomicUsize>);
+/// lockfile of the given name, and counts its runs.
+struct NodeTools(
+    ActionsTools,
+    &'static str,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
 impl patchula_process::Executor for NodeTools {
     fn run(
         &self,
@@ -2206,9 +2210,9 @@ impl patchula_process::Executor for NodeTools {
         if let Some(i) = spec.args.iter().position(|s| s == "-C")
             && spec.args.iter().any(|s| s == "aube")
         {
-            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let root = std::path::Path::new(&spec.args[i + 1]);
-            std::fs::write(root.join("package-lock.json"), &self.0.lock).unwrap();
+            std::fs::write(root.join(self.1), &self.0.lock).unwrap();
             return Box::pin(std::future::ready(Ok(Vec::new())));
         }
         self.0.run(spec)
@@ -2226,7 +2230,12 @@ struct Refreshed {
 impl Refreshed {
     /// `fixture` moves from `before` to `after`. 1.0.0 is years old and 2.0.0
     /// was published at `published`; without one the registry is down.
-    async fn new(before: &str, after: &str, published: Option<&str>) -> Self {
+    async fn new(
+        lockfile: &'static str,
+        before: &str,
+        after: &str,
+        published: Option<&str>,
+    ) -> Self {
         let lock = |version: &str| {
             json!({"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/fixture":{
                 "version":version,
@@ -2239,7 +2248,7 @@ impl Refreshed {
                 "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"npm\" }\n".into(),
             ),
             ("package.json".into(), "{\"name\":\"app\"}\n".into()),
-            ("package-lock.json".into(), lock(before)),
+            (lockfile.into(), lock(before)),
         ]);
         let fake = sandbox(files.clone(), None, vec![]);
         fake.github
@@ -2264,7 +2273,7 @@ impl Refreshed {
         };
         let runner =
             patchula_tools::Runner::new(temp.path().join("worktrees"), "offline-installation")
-                .with_executor(Arc::new(NodeTools(tools, runs.clone())));
+                .with_executor(Arc::new(NodeTools(tools, lockfile, runs.clone())));
         let cache = Cache::open(":memory:", Default::default()).await.unwrap();
         let engine = Engine::with_transport("offline-installation", cache, 4, fake.clone())
             .unwrap()
@@ -2306,37 +2315,42 @@ async fn refresh_fixture(
     after: &str,
     published: Option<&str>,
 ) -> patchula_report::BranchAction {
-    let refreshed = Refreshed::new(before, after, published).await;
+    let refreshed = Refreshed::new("package-lock.json", before, after, published).await;
     fakes.push(refreshed.fake.clone());
     refreshed.run("2026-10-12T01:00:00Z").await.unwrap()
 }
 
 /// The lockfiles are refreshed once a day. Until the next day, the open PR is
-/// kept from its receipt, even once the base moves, unless its lockfile did.
+/// kept from its receipt, even once the base moves, whether or not extraction reads the lockfile.
 #[tokio::test(start_paused = true)]
 async fn an_open_lockfile_refresh_is_kept_until_the_next_day() {
     let old = Some("2026-10-01T00:00:00Z");
-    let refreshed = Refreshed::new("1.0.0", "2.0.0", old).await;
-    let created = refreshed.run("2026-10-12T01:00:00Z").await.unwrap();
-    assert_eq!(created.status, BranchStatus::Created, "{created:?}");
-    assert_eq!(refreshed.runs(), 1);
+    // Each run's requests are part of the transcript checked at the end.
+    let mut fakes = Vec::new();
+    for lockfile in ["package-lock.json", "npm-shrinkwrap.json"] {
+        let refreshed = Refreshed::new(lockfile, "1.0.0", "2.0.0", old).await;
+        let created = refreshed.run("2026-10-12T01:00:00Z").await.unwrap();
+        assert_eq!(created.status, BranchStatus::Created, "{created:?}");
+        assert_eq!(refreshed.runs(), 1);
 
-    let kept = refreshed.run("2026-10-12T02:00:00Z").await.unwrap();
-    assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
-    refreshed.fake.state().repo_mut().move_base(&"c".repeat(40));
-    let kept = refreshed.run("2026-10-12T03:00:00Z").await.unwrap();
-    assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
-    assert_eq!(kept.commit, created.commit);
-    assert_eq!(refreshed.runs(), 1);
+        let kept = refreshed.run("2026-10-12T02:00:00Z").await.unwrap();
+        assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
+        refreshed.fake.state().repo_mut().move_base(&"c".repeat(40));
+        let kept = refreshed.run("2026-10-12T03:00:00Z").await.unwrap();
+        assert_eq!(kept.status, BranchStatus::Unchanged, "{kept:?}");
+        assert_eq!(kept.commit, created.commit);
+        assert_eq!(refreshed.runs(), 1);
 
-    let next = refreshed.run("2026-10-13T01:00:00Z").await.unwrap();
-    assert_eq!(refreshed.runs(), 2, "{next:?}");
+        let next = refreshed.run("2026-10-13T01:00:00Z").await.unwrap();
+        assert_eq!(refreshed.runs(), 2, "{next:?}");
 
-    // A closed PR is not opened again the same day, and its branch goes.
-    refreshed.fake.state().repo_mut().prs.get_mut(&1).unwrap()["state"] = json!("closed");
-    let closed = refreshed.run("2026-10-13T02:00:00Z").await.unwrap();
-    assert_eq!(closed.status, BranchStatus::Deleted, "{closed:?}");
-    assert_eq!(refreshed.runs(), 2);
+        // A closed PR is not opened again the same day, and its branch goes.
+        refreshed.fake.state().repo_mut().prs.get_mut(&1).unwrap()["state"] = json!("closed");
+        let closed = refreshed.run("2026-10-13T02:00:00Z").await.unwrap();
+        assert_eq!(closed.status, BranchStatus::Deleted, "{closed:?}");
+        assert_eq!(refreshed.runs(), 2);
+        fakes.push(refreshed.fake.clone());
+    }
     check_transcript();
 }
 
@@ -2444,13 +2458,15 @@ async fn an_actions_update_commits_the_workflow_and_its_lock() {
         .with_versions_host(false)
         .with_lockfile_runner(runner);
     let report = engine
-        .run(
+        .run_at(
             Options {
                 repositories: vec!["demo/sandbox".into()],
                 ..Default::default()
             },
             false,
             false,
+            // The refresh's update key names the day.
+            "2026-10-12T01:00:00Z".parse().unwrap(),
         )
         .await
         .unwrap();

@@ -4,11 +4,11 @@ use crate::error::{Error, PlanError};
 use crate::{Hold, Plan, Planning, branch_name};
 use chrono::{DateTime, Utc};
 use patchula_cache::State;
-use patchula_lockfiles::{Ecosystem, directory, refresh_jobs};
+use patchula_lockfiles::{Ecosystem, refresh_jobs};
 use patchula_manager::hash;
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// What one lockfile refresh plan needs beyond its jobs.
 #[derive(Debug, Default)]
@@ -19,15 +19,19 @@ pub(crate) struct Upkeep {
     /// Whether the Count merges the PR once its checks pass.
     pub merge: bool,
     pub labels: BTreeSet<String>,
-    /// The base branch's blob at each file beside a refreshed lockfile.
-    pub blobs: BTreeMap<String, String>,
+    /// The base branch's blob at each path, once [`Plan::read_base`] gave
+    /// them.
+    pub base: Option<HashMap<String, String>>,
 }
 impl Upkeep {
     /// Whether the base branch still holds what `files` were written over.
     pub fn at_base(&self, files: &[FileAction]) -> bool {
-        files
-            .iter()
-            .all(|file| self.blobs.get(&file.path) == Some(&file.blob_sha))
+        self.base.as_ref().is_some_and(|base| {
+            files.iter().all(|file| {
+                // An added file has no blob to be written over.
+                base.get(&file.path).map_or("", String::as_str) == file.blob_sha
+            })
+        })
     }
 }
 
@@ -112,15 +116,6 @@ pub fn maintenance(
             .unwrap()
             .as_bytes(),
     );
-    let snapshot = planning.snapshot;
-    let blobs = snapshot
-        .files
-        .iter()
-        .map(|(path, file)| (path, &file.sha))
-        .chain(snapshot.blobs.iter().map(|(path, blob)| (path, &blob.sha)))
-        .filter(|(path, _)| jobs.iter().any(|job| job.directory == directory(path)))
-        .map(|(path, sha)| (path.clone(), sha.clone()))
-        .collect();
     let mut plan = Plan::maintenance(
         BranchAction {
             repository: repository.repository.clone(),
@@ -147,7 +142,7 @@ pub fn maintenance(
                 .iter()
                 .flat_map(|policy| policy.labels.iter().cloned())
                 .collect(),
-            blobs,
+            base: None,
         },
     );
     if let Some(error) = wait_error {

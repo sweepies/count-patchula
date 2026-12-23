@@ -377,6 +377,13 @@ impl Plan {
             Kind::Update | Kind::Batch(_) => None,
         }
     }
+    /// The base branch's blob at each path, for a refresh to tell whether
+    /// the base changed what it wrote over.
+    pub fn read_base(&mut self, blobs: std::collections::HashMap<String, String>) {
+        if let Kind::Maintenance(upkeep) = &mut self.kind {
+            upkeep.base = Some(blobs);
+        }
+    }
     /// The batch PR's items; `None` for every other plan.
     pub fn batch_items(&self) -> Option<&[crate::batch::Item]> {
         match &self.kind {
