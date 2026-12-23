@@ -5,8 +5,9 @@ description: "One pull request a day that refreshes committed lockfiles within t
 
 Once a day, the Count refreshes a repository's committed lockfiles within the
 ranges their manifests declare. It is on by default. All of them share one PR,
-on the `patchula/lock-file-maintenance` branch, which also moves the packages
-only a lockfile names.
+on the `patchula/lock-file-maintenance` branch: new releases of your direct
+dependencies that their ranges allow, and of the packages only a lockfile
+names. A release outside a range and a security fix get PRs of their own.
 
 A refresh is the `lockfile` update type, so
 [rules](/guide/rules/) decide the rest. This one merges the PR once its checks
@@ -33,7 +34,7 @@ select { updates { "lockfile" }; managers { "cargo" } }
 
 ## Which rules apply
 
-A refresh names no package, so a rule that selects `packages`, `dependencies`,
+The shared PR names no package, so a rule that selects `packages`, `dependencies`,
 `sources`, `kinds` or `current` never applies to it, and `files` matches the
 lockfile's path. Rules without `updates` apply to it like any other update.
 An `ignore` entry or `permitted` filter does not hold a package back either:
@@ -51,10 +52,29 @@ Since the lockfiles share a PR, it combines what the rules say about each:
 | `commitPrefix` | the first lockfile's |
 
 `group`, `versions`, `digest`, `channel`, `releaseNotes` and `bodyNotes` have
-no effect.
+no effect on the shared PR.
 
 npm, Yarn, pnpm and Bun lockfiles in one directory are refreshed together, so
 a rule that selects one of them applies to all of them.
+
+## A PR of its own {#a-pr-of-its-own}
+
+For Cargo, `pyproject.toml`, Bundler, Composer and mise, a rule that sets
+`group` on a dependency's `lockfile` updates gives it a separate PR. A name
+shares the PR with that group; `""` keeps the dependency alone:
+
+```pkl
+rules {
+  new Rule {
+    select { updates { "lockfile" }; packages { "tokio" } }
+    apply { group = "" }
+  }
+}
+```
+
+The shared refresh runs each tool on the whole lockfile, so it can still move
+that dependency first. Its own PR then closes. To hold a dependency back,
+narrow the range in its manifest.
 
 ## When it runs
 

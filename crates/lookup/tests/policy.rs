@@ -433,7 +433,7 @@ fn a_loose_mise_request_moves_its_lock() {
     );
     assert_eq!(
         proposed(&cfg, "jq", "latest", &versions),
-        [row("3.0.7", None), row("3.1.2", None), row("5.0.0", None)]
+        [row("5.0.0", None)]
     );
     // `lts` never leaves the LTS line.
     assert_eq!(
@@ -1202,7 +1202,7 @@ fn pyproject_pins_move_poetry_ranges_keep_form_and_satisfied_ranges_wait() {
         open.iter()
             .map(|p| (&p.new_value, p.new_version.as_deref()))
             .collect::<Vec<_>>(),
-        [(&None, Some("0.6.9")), (&None, Some("0.7.1"))]
+        [(&None, Some("0.7.1"))]
     );
     dep.resolved = None;
     assert!(eval.propose(&dep, &releases).unwrap().is_empty());
@@ -1733,7 +1733,7 @@ fn in_range_releases_are_lock_only_updates_when_a_lockfile_holds_the_version() {
         assert_eq!(proposals.len(), 1, "{manager:?}: {proposals:?}");
         assert_eq!(proposals[0].new_value, None, "{manager:?}");
         assert_eq!(proposals[0].new_version.as_deref(), Some(newer));
-        assert_eq!(proposals[0].update_type, Update::Minor, "{manager:?}");
+        assert_eq!(proposals[0].update_type, Update::Lockfile, "{manager:?}");
         // The locked version is the baseline, not the range's floor: a lock
         // already at the newest release has nothing to move to.
         dep.resolved = Some(newer.into());
@@ -1748,6 +1748,9 @@ fn in_range_releases_are_lock_only_updates_when_a_lockfile_holds_the_version() {
 fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
     let mut cfg = config("preserve-ranges");
     cfg.defaults.wait_hours = 24;
+    // Without a PR of its own, the daily refresh waits for the release.
+    let refreshed = cfg.clone();
+    cfg.defaults.group = Some(String::new());
     let eval = Evaluator::new(&cfg, Default::default()).unwrap();
     let mut dep = dependency("tokio");
     dep.manager = Manager::Cargo;
@@ -1770,6 +1773,23 @@ fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
     assert_eq!(result.updates[0].new_value, None);
     assert_eq!(result.updates[0].new_version.as_deref(), Some("1.40.0"));
     assert_eq!(result.held_back[0].version, "1.41.0");
+    let result = Evaluator::new(&refreshed, Default::default())
+        .unwrap()
+        .evaluate_at(&dep, &releases, instant("2026-10-15T12:00:00Z"))
+        .unwrap();
+    assert_eq!(result.updates[0].new_version.as_deref(), Some("1.40.0"));
+    assert!(result.held_back.is_empty(), "{:?}", result.held_back);
+    // Nor is one whose date could not be read.
+    let mut undated = releases.clone();
+    undated.versions[2].published_at = None;
+    undated.versions[2].unchecked = true;
+    for (config, unread) in [(&refreshed, 0), (&cfg, 1)] {
+        let result = Evaluator::new(config, Default::default())
+            .unwrap()
+            .evaluate_at(&dep, &undated, instant("2026-10-15T12:00:00Z"))
+            .unwrap();
+        assert_eq!(result.not_proposed.len(), unread);
+    }
     // `permitted` filters a lock-only release like any other: 1.41.0 and 1.42.0
     // are neither proposed nor held back, and 1.40.0 stays.
     let mut filtered = cfg.clone();
@@ -1832,6 +1852,38 @@ fn out_of_range_releases_still_shift_the_declaration_under_preserve() {
     };
     assert_eq!(by_version("1.40.0"), None);
     assert_eq!(by_version("2.1.0").as_deref(), Some("2"));
+}
+
+/// Rules name in-range releases as `lockfile` updates, not by the size of
+/// their step, and turning those off leaves the other updates alone.
+#[test]
+fn rules_take_in_range_releases_as_lockfile_updates() {
+    let mut dep = dependency("tokio");
+    dep.manager = Manager::Cargo;
+    dep.source = Source::Crates;
+    dep.current = "1".into();
+    dep.resolved = Some("1.39.0".into());
+    let releases = catalog(&["1.39.0", "1.40.0", "2.1.0"]);
+    let proposed = |updates: &str| {
+        let path = "/repo/patchula.pkl";
+        let config = patchula_config::load_files(
+            path,
+            std::collections::BTreeMap::from([(
+                path.into(),
+                format!("amends \"PatchulaConfig.pkl\"\ndefaults {{ waitHours = 0 }}\nrules {{ new Rule {{ select {{ updates {{ \"{updates}\" }} }}; apply {{ active = false }} }} }}\n"),
+            )]),
+        )
+        .unwrap();
+        Evaluator::new(&config, Default::default())
+            .unwrap()
+            .propose(&dep, &releases)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.update_type)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(proposed("minor"), [Update::Lockfile, Update::Major]);
+    assert_eq!(proposed("lockfile"), [Update::Major]);
 }
 
 /// The schema's second built-in rule makes ecosystems with one version per

@@ -195,7 +195,12 @@ impl Evaluator {
     /// error is the error, never a wait of 0.
     pub fn catalog_wait_hours(&self, dep: &Dependency) -> Result<u32> {
         let mut shortest = None;
-        for kind in proposed() {
+        let locked = dep.proposing().lock.locked(dep.resolved.as_deref());
+        for kind in Update::ALL.iter().copied() {
+            // Only a dependency with a lock to move has lockfile updates.
+            if kind == Update::Lockfile && locked.is_none() {
+                continue;
+            }
             let effective = self.effective(dep, kind)?;
             if effective.policy.active {
                 shortest = Some(shortest.map_or(effective.policy.wait_hours, |w: u32| {
@@ -205,12 +210,17 @@ impl Evaluator {
         }
         Ok(shortest.unwrap_or(0))
     }
+    /// Whether the daily refresh of the lockfiles carries `dep`'s `lockfile`
+    /// updates, so they get no PR of their own.
+    pub fn refresh_carries(&self, dep: &Dependency) -> Result<bool> {
+        Ok(carried(&self.effective(dep, Update::Lockfile)?))
+    }
     /// Every group an update of `dep` may join, under the rules or under
     /// `security.apply`, whatever its lookup found: a grouped PR's
     /// membership is read from it, failed lookups included.
     pub fn groups(&self, dep: &Dependency) -> Result<std::collections::BTreeSet<String>> {
         let mut groups = std::collections::BTreeSet::new();
-        for kind in proposed() {
+        for kind in Update::ALL.iter().copied() {
             let effective = self.effective(dep, kind)?;
             groups.extend(effective.policy.group.clone());
             groups.extend(self.secured(effective).policy.group);
@@ -221,7 +231,7 @@ impl Evaluator {
     /// Effective class exclusions, including digest policy, are report evidence.
     pub fn disabled_updates(&self, dep: &Dependency) -> Result<Vec<Update>> {
         let mut disabled = Vec::new();
-        for kind in proposed() {
+        for kind in Update::ALL.iter().copied() {
             let effective = self.effective(dep, kind)?;
             if self.ignored(dep)
                 || !effective.policy.active
@@ -419,8 +429,10 @@ impl Evaluator {
                     .unwrap_or(true);
         }
         if self.ignored(dep)
-            || ![Update::Major, Update::Minor, Update::Patch, Update::Pin]
-                .into_iter()
+            || !Update::ALL
+                .iter()
+                .copied()
+                .filter(|kind| *kind != Update::Digest)
                 .any(|k| {
                     self.effective(dep, k)
                         .map(|effective| effective.policy.active)
@@ -467,7 +479,11 @@ impl Evaluator {
         };
         // A lockfile-only package's fix may be a prerelease.
         let mut prereleases = !baseline.0.pre.is_empty() || dep.kind == DependencyKind::Transitive;
-        for kind in [Update::Major, Update::Minor, Update::Patch, Update::Pin] {
+        for kind in Update::ALL
+            .iter()
+            .copied()
+            .filter(|kind| *kind != Update::Digest)
+        {
             let Ok(effective) = self.effective(dep, kind) else {
                 return Candidates::versions();
             };
@@ -1182,13 +1198,11 @@ impl Evaluator {
             .map(|(_, v)| v.clone()))
     }
 }
-/// The update types a lookup can propose: every one but the refresh of whole
-/// lockfiles, which reads no catalog.
-fn proposed() -> impl Iterator<Item = Update> {
-    Update::ALL
-        .iter()
-        .copied()
-        .filter(|kind| *kind != Update::Lockfile)
+/// Whether the daily refresh of the lockfiles carries a `lockfile` update
+/// under `effective`: every one but those a rule gives a group, `""` for a PR
+/// of its own.
+fn carried(effective: &Effective<'_>) -> bool {
+    effective.policy.group.is_none()
 }
 /// The baseline `evaluate_with` reads for `current` when no catalog
 /// resolves it, as a text `scheme` parses back to the same version: the
@@ -1325,18 +1339,17 @@ fn permitted_matches(permitted: Option<&Filter>, scheme: Ecosystem, text: &str) 
 fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
-/// Whether two candidates are on one track: a pin with a pin, otherwise the
+/// Whether two candidates are on one track: a pin with a pin, a release the
+/// declared range allows with another that moves the lock, otherwise the
 /// same npm-style class against `baseline`. A next pre-1.0 compatibility
 /// boundary and a numeric-major alternative are both kept, even though Cargo
 /// calls both major.
 fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> bool {
-    match (a.1 == Update::Pin, b.1 == Update::Pin) {
-        (true, true) => true,
-        (false, false) => {
-            Ecosystem::Npm.classify(baseline, a.0) == Ecosystem::Npm.classify(baseline, b.0)
-        }
-        _ => false,
+    let apart = |kind| matches!(kind, Update::Pin | Update::Lockfile);
+    if apart(a.1) || apart(b.1) {
+        return a.1 == b.1;
     }
+    Ecosystem::Npm.classify(baseline, a.0) == Ecosystem::Npm.classify(baseline, b.0)
 }
 fn release_age(version: &Version, now: DateTime<Utc>) -> Option<ReleaseAge> {
     version.published_at.map(|published_at| ReleaseAge {

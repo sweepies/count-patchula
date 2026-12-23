@@ -165,7 +165,7 @@ when this list is not empty.
 | Field | |
 |---|---|
 | `newValue`, `newVersion`, `newDigest` | The target; at least one is set. A `null` `newValue` with a `newVersion` is a lockfile-only update: only a lockfile changes. For a direct dependency that is a release its declaration already allows; a transitive package, which has no declaration, moves the same way |
-| `updateType` | `major`, `minor`, `patch`, `digest` or `pin` |
+| `updateType` | `major`, `minor`, `patch`, `lockfile`, `digest` or `pin`. `lockfile` is a release the declared range already allows, which the [daily lockfile PR](/guide/lockfile-maintenance/) carries unless a rule gives it a group |
 | `group` | The group name from configuration, the built-in [Pkl repository group](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) (`owner/repo`), or null |
 | `policy` | Optional. The policy that applies: versions, wait, windows, merge, labels. `waitHours` is the effective wait: a committed Cargo cooldown is already folded in |
 | `releaseAge` | Optional. `publishedAt` and the `evaluatedAt` it was judged against |

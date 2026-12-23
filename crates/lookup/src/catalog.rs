@@ -414,8 +414,10 @@ impl<'a> Scan<'a> {
 
     fn policies(&self) -> Result<Policies<'a>> {
         let dep = self.dep;
-        let policies = [Update::Major, Update::Minor, Update::Patch, Update::Pin]
-            .into_iter()
+        let policies = Update::ALL
+            .iter()
+            .copied()
+            .filter(|kind| *kind != Update::Digest)
             .map(|kind| {
                 self.evaluator
                     .effective(dep, kind)
@@ -534,6 +536,14 @@ impl<'a> Scan<'a> {
             .find(|(kind, _)| *kind == Update::Pin)
             .map(|(_, policy)| policy);
         let mut pin_selected: Option<(&Version, Parsed, &Effective<'_>)> = None;
+        // The policy a release the declared range allows moves the lock
+        // under, where the dependency has a lock to move.
+        let relocks = proposing
+            .lock
+            .locked(dep.resolved.as_deref())
+            .and_then(|_| policies.iter().find(|(kind, _)| *kind == Update::Lockfile))
+            .map(|(_, effective)| effective.policy.versions)
+            .filter(|versions| *versions != VersionPolicy::Exact);
         // A catalog its source sorted newest first under this scheme lists
         // nothing this pass reads after its first release at or below both
         // baselines, so the pass stops there. An extraction pattern reads
@@ -613,15 +623,24 @@ impl<'a> Scan<'a> {
             ) {
                 continue;
             }
+            let fixed = fixes(&normalized).len();
             let kind = if pin_range
                 .as_ref()
                 .is_some_and(|range| range.matches(&parsed).unwrap_or(false))
             {
                 Update::Pin
+            } else if let Some(versions) = relocks
+                // A security fix keeps its own class, so rules that turn
+                // lockfile updates off or delay them do not hold it.
+                && fixed == 0
+                && self
+                    .written(version, &normalized, versions)
+                    .is_ok_and(|value| value.as_ref() == Some(&dep.current))
+            {
+                Update::Lockfile
             } else {
                 scheme.classify(baseline, &parsed)
             };
-            let fixed = fixes(&normalized).len();
             if fixed > 0 && self.evaluator.config.security.lowest_fix {
                 fix_candidates.push(FixCandidate {
                     parsed: parsed.clone(),
@@ -991,7 +1010,7 @@ impl<'a> Scan<'a> {
                         || matches!(scheme, Ecosystem::Maven | Ecosystem::Nuget)
                         || proposing.runtime_toolchain)
                 {
-                    // Lockfile maintenance is a separate, explicitly enabled operation.
+                    // The daily refresh moves the lock, when there is one.
                     continue 'tracks;
                 }
                 let mut update = self.evaluator.proposal(
@@ -1076,15 +1095,23 @@ impl<'a> Scan<'a> {
             now,
             ..
         } = self;
+        // A lockfile update the daily refresh carries has no PR of its own to
+        // hold: the refresh waits for it.
+        let refreshed = policies
+            .iter()
+            .any(|(kind, effective)| *kind == Update::Lockfile && carried(effective));
         // Only report releases newer than the eligible proposal of their class.
-        held_back.retain(|held| !superseded(scheme, &result, &held.version, held.update_type));
+        let unreported = |version: &str, kind: Update| {
+            superseded(scheme, &result, version, kind) || (refreshed && kind == Update::Lockfile)
+        };
+        held_back.retain(|held| !unreported(&held.version, held.update_type));
         held_back.sort();
         held_back.dedup();
         // Likewise for releases held because their date could not be read.
         not_proposed.extend(
             unread
                 .into_iter()
-                .filter(|(version, kind)| !superseded(scheme, &result, version, *kind))
+                .filter(|(version, kind)| !unreported(version, *kind))
                 .map(|(version, _)| crate::unread_date(version)),
         );
         not_proposed.sort();
@@ -1103,9 +1130,11 @@ impl<'a> Scan<'a> {
                     .filter(|kind| {
                         let effective = match kind {
                             Update::Digest => &digest,
-                            // No lookup proposes a refresh of a whole lockfile.
-                            Update::Lockfile => return false,
-                            Update::Major | Update::Minor | Update::Patch | Update::Pin => {
+                            Update::Major
+                            | Update::Minor
+                            | Update::Patch
+                            | Update::Lockfile
+                            | Update::Pin => {
                                 &policies
                                     .iter()
                                     .find(|(update, _)| update == kind)

@@ -97,11 +97,15 @@ one. Where aube reads several, `aube-lock.yaml` wins over `pnpm-lock.yaml`.
 
 A release that a manifest's range already allows needs no manifest edit. For
 Cargo, `pyproject.toml` (uv), Bundler and Composer the default
-[version policy](/guide/versioning/#version-policies) is `preserve`, so such a
-release becomes a lockfile-only update: the PR changes the lockfile and no
-manifest, and moves that package to the chosen version. The lock may also
-contain the transitive changes the new version needs, which Composer resolves
-with `--with-all-dependencies --minimal-changes`.
+[version policy](/guide/versioning/#version-policies) is `preserve`, so the
+[daily lockfile PR](/guide/lockfile-maintenance/) carries such a release.
+
+A security fix, or a release a rule
+[gives its own PR](/guide/lockfile-maintenance/#a-pr-of-its-own), is a
+lockfile-only update instead: the PR changes the lockfile and no manifest, and
+moves that package to the chosen version. The lock may also contain the
+transitive changes the new version needs, which Composer resolves with
+`--with-all-dependencies --minimal-changes`.
 
 - Cargo, uv and Composer are told the exact version on the command line.
 - Bundler cannot be. For it the Count pins the declaration to the
@@ -120,7 +124,7 @@ with `--with-all-dependencies --minimal-changes`.
   `[package]` always counts that package's dependencies, members or not.
 - Without a committed lockfile there is nothing to change, so the release is
   not an update. npm and Bun have no such command, so they only get this when
-  the [scheduled refresh](/guide/lockfile-maintenance/) runs.
+  the [daily refresh](/guide/lockfile-maintenance/) runs.
 
 ## Which tool version
 
