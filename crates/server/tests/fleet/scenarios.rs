@@ -788,9 +788,12 @@ async fn the_public_record_reads_no_pull_request_the_run_already_knows() {
     let pad = world.add(npm("left-pad", &["1.0.0", "1.1.0"]));
     let cat = world.add(npm("cat", &["2.0.0", "2.1.0"]));
     let dog = world.add(npm("dog", &["3.0.0", "3.1.0"]));
+    // Two installations run one after the other. Side by side in one, the
+    // repositories race for the bot login and the shared catalog, and the
+    // transcript depends on which wins.
     let mut repos = [
         repo("a", 1, 0, &[(pad, "1.0.0"), (cat, "2.0.0"), (dog, "3.0.0")]),
-        repo("b", 1, 0, &[(pad, "1.1.0")]),
+        repo("b", 2, 0, &[(pad, "1.1.0")]),
     ];
     let mut h = Harness::new(world, &repos, "").await;
     let record_reads = |sent: &[Sent]| -> Vec<String> {
