@@ -20,7 +20,7 @@ missing, and behavior that changes their pull requests. The
 ### No presets; explicit defaults {#explicit-defaults}
 
 - **Renovate:** Most of a typical config comes from presets such as `config:recommended`
-- **The Count:** No presets. The schema's defaults are exact versions, except that Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows leaves the manifest alone, and one daily PR moves the committed lockfiles), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
+- **The Count:** No presets. The schema's defaults are exact versions, except that npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` (a release a range already allows leaves the manifest alone, and one daily PR moves the committed lockfiles), digest pins for actions and images, manual merges, one PR per update (a Pkl package [shares one](#pkl-repository-groups) with its repository's other dependencies), release notes, a dependency label and a semantic commit prefix
 - **Why:** Every default is visible in the schema, so a config says exactly what it changes
 
 ### Pkl packages group with their repository {#pkl-repository-groups}
@@ -230,14 +230,6 @@ See [the release-age wait of a refresh](/guide/lockfile-maintenance/#the-release
 - **Why:** Holding the named dependency while Cargo locks a newer release of something else quietly defeats the wait; a `security.apply` fix inside the window alone runs `resolver.incompatible-publish-age = "allow"`
 
 See [Cargo's cooldown](/guide/lookup-policy/#cargos-cooldown). Rust older than 1.100 does not understand the keys; the run warns that transitive crates do not wait.
-
-### Exact npm versions {#npm-range-edits}
-
-- **Renovate:** `rangeStrategy` defaults to `auto`, which keeps a caret or tilde range and updates only the lockfile when the new version satisfies it
-- **The Count:** `versions = "exact"` pins dependencies and devDependencies; peer ranges are widened, never pinned
-- **Why:** Reproducible installs, while consumers keep the peer ranges they support
-
-See [version policies](/guide/versioning/#version-policies).
 
 ### A separate patch track {#patch-track}
 

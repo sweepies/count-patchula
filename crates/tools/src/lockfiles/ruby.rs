@@ -153,13 +153,15 @@ impl Runner {
         // Bundler moves a gem as far as its requirement allows and cannot be
         // told a version, so a package whose declaration stays as it is has
         // the requirement pinned for one resolution and restored for the next.
-        let mut pinned = pin::apply(
-            context.root,
-            context.directory,
-            context.config,
-            Manager::Bundler,
-            jobs,
-        )?;
+        let mut pinned = pin::apply(&context, DESCRIPTOR.steers, jobs)?;
+        if let Some(job) = pinned.undeclared(jobs).first() {
+            return Err(format!(
+                "cannot pin {} to its target: no declaration in {} allows it",
+                job.package().unwrap_or_default(),
+                context::describe_dir(context.directory)
+            )
+            .into());
+        }
         render(&cwd, scratch.path(), context.directory)?;
         self.tool(context.driver, invocation(args)).await?;
         if !pinned.is_empty() {

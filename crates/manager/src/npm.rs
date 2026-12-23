@@ -11,7 +11,13 @@ pub(crate) fn ast(text: &str, jsonc: bool) -> Result<Value<'_>, String> {
 pub(super) fn locks(files: &Files) -> Result<BTreeMap<&str, Value<'_>>, String> {
     files
         .iter()
-        .filter(|(path, _)| path.ends_with("package-lock.json") || path.ends_with("bun.lock"))
+        .filter(|(path, _)| {
+            use crate::roles::{BUN_LOCK, PACKAGE_LOCK, SHRINKWRAP};
+            matches!(
+                crate::roles::leaf(path),
+                PACKAGE_LOCK | SHRINKWRAP | BUN_LOCK
+            )
+        })
         .map(|(path, text)| {
             // An unread lock is no lock at all: extraction fails.
             let text = text
@@ -370,7 +376,11 @@ fn resolved(
         } else {
             format!("{directory}/")
         };
-        if let Some(lock) = files.get(format!("{prefix}package-lock.json").as_str()) {
+        // npm reads a shrinkwrap over a `package-lock.json` beside it.
+        if let Some(lock) = [crate::roles::SHRINKWRAP, crate::roles::PACKAGE_LOCK]
+            .iter()
+            .find_map(|leaf| files.get(format!("{prefix}{leaf}").as_str()))
+        {
             if lock.packages.is_some() {
                 let relative = path
                     .strip_prefix(&prefix)
@@ -1110,6 +1120,30 @@ impl crate::Ecosystem for Descriptor {
         let transitive_movable = dep.kind == DependencyKind::Transitive
             && dep.source == Source::Npm
             && crate::roles::leaf(&dep.file) == "package-lock.json";
+        // What a project installs directly moves through any of its locks. A
+        // peer range describes what its consumers may install, and
+        // `packageManager`, `engines` and the version files are in no lock.
+        let installed = match dep.kind {
+            DependencyKind::Production
+            | DependencyKind::Development
+            | DependencyKind::Optional
+            | DependencyKind::Build => true,
+            DependencyKind::Peer
+            | DependencyKind::Transitive
+            | DependencyKind::Tool
+            | DependencyKind::Toolchain
+            | DependencyKind::GoDirective
+            | DependencyKind::Action
+            | DependencyKind::ReusableWorkflow
+            | DependencyKind::Runner
+            | DependencyKind::ContainerImage
+            | DependencyKind::Provider
+            | DependencyKind::Module
+            | DependencyKind::Chart
+            | DependencyKind::Template
+            | DependencyKind::ReferenceData
+            | DependencyKind::FlakeInput => false,
+        };
         Proposing {
             range: match dep.kind {
                 DependencyKind::Peer => Range::Peer,
@@ -1140,23 +1174,32 @@ impl crate::Ecosystem for Descriptor {
             },
             runtime_toolchain: dep.kind == DependencyKind::Toolchain,
             lock: Lock {
+                keeps_ranges: installed || dep.kind == DependencyKind::Peer,
                 lock_resolved: true,
-                movable: transitive_movable,
+                movable: installed || transitive_movable,
                 transitive_movable,
-                ..Proposing::BASE.lock
             },
             ..Proposing::BASE
         }
     }
     fn selected(&self, _config: &Config, path: &str) -> bool {
         use crate::roles::{
-            AUBE_LOCK, BUN_LOCK, NODE_UNLOCKED, NPMRC, PACKAGE_JSON, PACKAGE_LOCK, PNPM_WORKSPACE,
-            YARNRC,
+            AUBE_LOCK, BUN_LOCK, NODE_UNLOCKED, NPMRC, PACKAGE_JSON, PACKAGE_LOCK, PNPM_LOCK,
+            PNPM_WORKSPACE, SHRINKWRAP, YARN_LOCK, YARNRC,
         };
         let leaf = crate::roles::leaf(path);
         matches!(
             leaf,
-            PACKAGE_JSON | PACKAGE_LOCK | AUBE_LOCK | BUN_LOCK | PNPM_WORKSPACE | YARNRC | NPMRC
+            PACKAGE_JSON
+                | PACKAGE_LOCK
+                | SHRINKWRAP
+                | AUBE_LOCK
+                | PNPM_LOCK
+                | YARN_LOCK
+                | BUN_LOCK
+                | PNPM_WORKSPACE
+                | YARNRC
+                | NPMRC
         ) || NODE_UNLOCKED.contains(&leaf)
     }
     fn locked_source(&self) -> Option<Source> {
@@ -1238,6 +1281,8 @@ impl crate::Ecosystem for Descriptor {
             finish: Some(Box::new(move |out| {
                 out.locked
                     .extend(locked::aube(files, &mut out.dependencies, manager, npm)?);
+                locked::yarn(files, &mut out.dependencies, manager)?;
+                locked::shared(&mut out.dependencies, manager);
                 if npm {
                     out.locked
                         .extend(locked::npm(files, &finish_locks, &out.dependencies, npmrcs));

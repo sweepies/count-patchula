@@ -186,9 +186,6 @@ impl Replaced {
         self.0.entry(path.to_path_buf()).or_insert(original);
         std::fs::remove_file(path).map_err(|e| e.to_string())
     }
-    pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
     /// Put every file back. Each is forgotten only once it is written back,
     /// so a failure leaves the rest for `Drop` to retry.
     pub(super) fn restore(&mut self) -> Result<(), String> {

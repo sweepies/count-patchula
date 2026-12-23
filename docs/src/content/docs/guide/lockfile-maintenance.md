@@ -59,7 +59,7 @@ a rule that selects one of them applies to all of them.
 
 ## A PR of its own {#a-pr-of-its-own}
 
-For Cargo, `pyproject.toml`, Bundler, Composer and mise, a rule that sets
+For npm, Bun, Cargo, `pyproject.toml`, Bundler, Composer and mise, a rule that sets
 `group` on a dependency's `lockfile` updates gives it a separate PR. A name
 shares the PR with that group; `""` keeps the dependency alone:
 

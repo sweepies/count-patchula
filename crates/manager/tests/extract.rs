@@ -1353,6 +1353,56 @@ fn lockfile_packages_resolved_off_their_registry_are_not_listed() {
     );
 }
 
+/// A pnpm or Yarn lock gives each declaration the version it locked. pnpm
+/// records one for each manifest, Yarn one for each `name@range`, in Berry's
+/// spelling and Classic's; a catalog's entry takes what its references have,
+/// and an override what the lock holds its package at.
+#[test]
+fn pnpm_and_yarn_locks_give_declared_versions() {
+    let manifest = r#"{"dependencies":{"a":"^1.0.0","alias":"npm:real@^2.0.0","c":"catalog:"},"peerDependencies":{"p":"^5"},"overrides":{"o":"^3.0.0"}}"#;
+    // The first document is pnpm's own, as pnpm 11 writes it.
+    let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .:\n    configDependencies: {}\n---\nlockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: ^1.0.0\n        version: 1.2.0(p@5.0.0)\n      alias:\n        specifier: npm:real@^2.0.0\n        version: real@2.3.0\n      c:\n        specifier: 'catalog:'\n        version: 4.1.0\npackages:\n  o@3.4.0:\n    resolution: {integrity: sha512-o}\n";
+    let berry = "__metadata:\n  version: 8\n\n\"a@npm:^1.0.0, a@npm:^1.1.0\":\n  version: 1.2.0\n  resolution: \"a@npm:1.2.0\"\n\n\"alias@npm:real@^2.0.0\":\n  version: 2.3.0\n  resolution: \"real@npm:2.3.0\"\n\n\"c@npm:^4.0.0\":\n  version: 4.1.0\n\n\"o@npm:^1.0.0\":\n  version: 3.4.0\n";
+    let classic = "# yarn lockfile v1\n\n\na@^1.0.0, a@^1.1.0:\n  version \"1.2.0\"\n\n\"alias@npm:real@^2.0.0\":\n  version \"2.3.0\"\n\nc@^4.0.0:\n  version \"4.1.0\"\n\no@^1.0.0:\n  version \"3.4.0\"\n";
+    let catalog = "catalog:\n  c: ^4.0.0\n";
+    for (lock, text, declares) in [
+        ("pnpm-lock.yaml", pnpm, "pnpm-workspace.yaml"),
+        ("yarn.lock", berry, ".yarnrc.yml"),
+        ("yarn.lock", classic, ".yarnrc.yml"),
+    ] {
+        let files = read_files([
+            ("package.json".into(), manifest.into()),
+            (declares.into(), catalog.into()),
+            (lock.into(), text.into()),
+        ]);
+        let extraction = Scanner::new(&config()).unwrap().extract(&files).unwrap();
+        let found: Vec<_> = extraction
+            .dependencies
+            .iter()
+            .map(|dep| {
+                (
+                    dep.file.as_str(),
+                    dep.name.as_str(),
+                    dep.resolved.as_deref(),
+                )
+            })
+            .collect();
+        for expected in [
+            ("package.json", "a", Some("1.2.0")),
+            ("package.json", "alias", Some("2.3.0")),
+            ("package.json", "c", Some("4.1.0")),
+            (declares, "c", Some("4.1.0")),
+            ("package.json", "o", Some("3.4.0")),
+            ("package.json", "p", None),
+        ] {
+            assert!(
+                found.contains(&expected),
+                "{lock}: {expected:?} in {found:?}"
+            );
+        }
+    }
+}
+
 /// `aube-lock.yaml` is pnpm's v9 format: `importers` give each manifest's
 /// resolved versions, `packages` every registry package beneath them.
 #[test]

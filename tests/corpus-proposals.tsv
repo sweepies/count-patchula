@@ -1540,7 +1540,7 @@ npm	javascript/next.js/package.json	@emnapi/wasi-threads	2.1.0	-	t	f	f	-	npm	-	p
 npm	javascript/next.js/package.json	@emotion/cache	11.11.0	-	t	f	f	-	npm	-	patch:11.11.1→11.11.1,minor:11.12.0→11.12.0,major:12.0.0→12.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@emotion/react	11.11.1	-	t	f	f	-	npm	-	patch:11.11.2→11.11.2,minor:11.12.0→11.12.0,major:12.0.0→12.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@eslint/compat	1.4.0	-	t	f	f	-	npm	-	patch:1.4.1→1.4.1,minor:1.5.0→1.5.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/package.json	@eslint/eslintrc	^3	-	t	f	f	-	-	-	pin:3.1.0→3.1.0,major:4.0.0→4.0.0	-	-	-	-	-,-
+npm	javascript/next.js/package.json	@eslint/eslintrc	^3	-	t	f	f	-	-	-	major:^4→4.0.0	pin:3.1.0→3.1.0,major:4.0.0→4.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	@eslint/js	9.37.0	-	t	f	f	-	npm	-	major:10.0.0→10.0.0,patch:9.37.1→9.37.1,minor:9.38.0→9.38.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@fullhuman/postcss-purgecss	1.3.0	-	t	f	f	-	npm	-	patch:1.3.1→1.3.1,minor:1.4.0→1.4.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@jest/expect-utils	29.7.0	-	t	f	f	-	npm	-	patch:29.7.1→29.7.1,minor:29.8.0→29.8.0,major:30.0.0→30.0.0	-	-	-	-	-,-,-
@@ -1556,7 +1556,7 @@ npm	javascript/next.js/package.json	@swc/helpers	0.5.23	-	t	f	f	-	npm	-	patch:0.
 npm	javascript/next.js/package.json	@swc/types	0.1.7	-	t	f	f	-	npm	-	patch:0.1.8→0.1.8,minor:0.2.0→0.2.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@taskr/esnext	1.1.0	-	t	f	f	-	npm	-	patch:1.1.1→1.1.1,minor:1.2.0→1.2.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@testing-library/jest-dom	6.1.2	-	t	f	f	-	npm	-	patch:6.1.3→6.1.3,minor:6.2.0→6.2.0,major:7.0.0→7.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/package.json	@testing-library/react	^15.0.5	-	t	f	f	-	-	-	pin:15.1.0→15.1.0,major:16.0.0→16.0.0	-	-	-	-	-,-
+npm	javascript/next.js/package.json	@testing-library/react	^15.0.5	-	t	f	f	-	-	-	major:^16.0.0→16.0.0	pin:15.1.0→15.1.0,major:16.0.0→16.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	@types/busboy	1.5.3	-	t	f	f	-	npm	-	patch:1.5.4→1.5.4,minor:1.6.0→1.6.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@types/cheerio	0.22.16	-	t	f	f	-	npm	-	patch:0.22.17→0.22.17,minor:0.23.0→0.23.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	@types/cookie	0.3.3	-	t	f	f	-	npm	-	patch:0.3.4→0.3.4,minor:0.4.0→0.4.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
@@ -1635,14 +1635,14 @@ npm	javascript/next.js/package.json	jest-junit	16.0.0	-	t	f	f	-	npm	-	patch:16.0
 npm	javascript/next.js/package.json	jest-snapshot	30.0.0-alpha.6	-	t	f	f	-	npm	-	patch:30.0.1-foreign→30.0.1-foreign,minor:30.1.0-foreign→30.1.0-foreign,major:32.0.0-rc.1-foreign→32.0.0-rc.1-foreign	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	js-yaml	4.2.0	-	t	f	f	-	npm	-	patch:4.2.1→4.2.1,minor:4.3.0→4.3.0,major:5.0.0→5.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	json5	2.2.3	-	t	f	f	-	npm	-	patch:2.2.4→2.2.4,minor:2.3.0→2.3.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/package.json	kleur	^4.1.0	-	t	f	f	-	-	-	pin:4.2.0→4.2.0,major:5.0.0→5.0.0	-	-	-	-	-,-
+npm	javascript/next.js/package.json	kleur	^4.1.0	-	t	f	f	-	-	-	major:^5.0.0→5.0.0	pin:4.2.0→4.2.0,major:5.0.0→5.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	ky	0.19.1	-	t	f	f	-	npm	-	patch:0.19.2→0.19.2,minor:0.20.0→0.20.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	ky-universal	0.6.0	-	t	f	f	-	npm	-	patch:0.6.1→0.6.1,minor:0.7.0→0.7.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	lint-staged	15.2.2	-	t	f	f	-	npm	-	patch:15.2.3→15.2.3,minor:15.3.0→15.3.0,major:16.0.0→16.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	lodash	4.18.1	-	t	f	f	-	npm	-	patch:4.18.2→4.18.2,minor:4.19.0→4.19.0,major:5.0.0→5.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	lost	8.3.1	-	t	f	f	-	npm	-	patch:8.3.2→8.3.2,minor:8.4.0→8.4.0,major:9.0.0→9.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	minimatch	3.0.4	-	t	f	f	-	npm	-	patch:3.0.5→3.0.5,minor:3.1.0→3.1.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/package.json	moment	^2.24.0	-	t	f	f	-	-	-	pin:2.25.0→2.25.0,major:3.0.0→3.0.0	-	-	-	-	-,-
+npm	javascript/next.js/package.json	moment	^2.24.0	-	t	f	f	-	-	-	major:^3.0.0→3.0.0	pin:2.25.0→2.25.0,major:3.0.0→3.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	nanoid	3.1.30	-	t	f	f	-	npm	-	patch:3.1.31→3.1.31,minor:3.2.0→3.2.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	node	>=20.9.0	-	t	f	f	-	-	21.0.0	-	pin:21.0.0→21.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	node-plop	0.31.1	-	t	f	f	-	npm	-	patch:0.31.2→0.31.2,minor:0.32.0→0.32.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
@@ -1690,7 +1690,7 @@ npm	javascript/next.js/package.json	shell-quote	1.7.3	-	t	f	f	-	npm	-	patch:1.7.
 npm	javascript/next.js/package.json	strip-ansi	6.0.0	-	t	f	f	-	npm	-	patch:6.0.1→6.0.1,minor:6.1.0→6.1.0,major:7.0.0→7.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	styled-jsx	5.1.6	-	t	f	f	-	npm	-	patch:5.1.7→5.1.7,minor:5.2.0→5.2.0,major:6.0.0→6.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	styled-jsx-plugin-postcss	3.0.2	-	t	f	f	-	npm	-	patch:3.0.3→3.0.3,minor:3.1.0→3.1.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/package.json	swr	^2.2.4	-	t	f	f	-	-	-	pin:2.3.0→2.3.0,major:3.0.0→3.0.0	-	-	-	-	-,-
+npm	javascript/next.js/package.json	swr	^2.2.4	-	t	f	f	-	-	-	major:^3.0.0→3.0.0	pin:2.3.0→2.3.0,major:3.0.0→3.0.0|-|-	-	-	-	-
 npm	javascript/next.js/package.json	tailwindcss	3.2.7	-	t	f	f	-	npm	-	patch:3.2.8→3.2.8,minor:3.3.0→3.3.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	taskr	1.1.0	-	t	f	f	-	npm	-	patch:1.1.1→1.1.1,minor:1.2.0→1.2.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/package.json	tree-kill	1.2.2	-	t	f	f	-	npm	-	patch:1.2.3→1.2.3,minor:1.3.0→1.3.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
@@ -1738,9 +1738,9 @@ npm	javascript/next.js/packages/next/package.json	@modelcontextprotocol/sdk	1.18
 npm	javascript/next.js/packages/next/package.json	@mswjs/interceptors	0.42.6	-	t	f	f	-	npm	-	patch:0.42.7→0.42.7,minor:0.43.0→0.43.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@napi-rs/triples	1.2.0	-	t	f	f	-	npm	-	patch:1.2.1→1.2.1,minor:1.3.0→1.3.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@opentelemetry/api	1.6.0	-	t	f	f	-	npm	-	patch:1.6.1→1.6.1,minor:1.7.0→1.7.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	@opentelemetry/api	^1.1.0	-	t	f	f	-	-	-	patch:^1.1.0→1.1.1,minor:^1.1.0→1.2.0,major:^1.1.0 || ^2.0.0→2.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	@opentelemetry/api	^1.1.0	-	t	f	f	-	-	-	major:^1.1.0 || ^2.0.0→2.0.0	-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	@playwright/test	1.61.0	-	t	f	f	-	npm	-	patch:1.61.1→1.61.1,minor:1.62.0→1.62.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	@playwright/test	^1.51.1	-	t	f	f	-	-	-	patch:^1.51.1→1.51.2,minor:^1.51.1→1.52.0,major:^1.51.1 || ^2.0.0→2.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	@playwright/test	^1.51.1	-	t	f	f	-	-	-	major:^1.51.1 || ^2.0.0→2.0.0	-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	@rspack/core	1.6.7	-	t	f	f	-	npm	-	patch:1.6.8→1.6.8,minor:1.7.0→1.7.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@storybook/addon-a11y	8.6.0	-	t	f	f	-	npm	-	patch:8.6.1→8.6.1,minor:8.7.0→8.7.0,major:9.0.0→9.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@storybook/addon-essentials	8.6.0	-	t	f	f	-	npm	-	patch:8.6.1→8.6.1,minor:8.7.0→8.7.0,major:9.0.0→9.0.0	-	-	-	-	-,-,-
@@ -1794,7 +1794,7 @@ npm	javascript/next.js/packages/next/package.json	@vercel/detect-agent	1.2.3	-	t
 npm	javascript/next.js/packages/next/package.json	@vercel/ncc	0.38.4	-	t	f	f	-	npm	-	patch:0.38.5→0.38.5,minor:0.39.0→0.39.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@vercel/nft	1.10.2	-	t	f	f	-	npm	-	patch:1.10.3→1.10.3,minor:1.11.0→1.11.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	@vercel/routing-utils	5.2.0	-	t	f	f	-	npm	-	patch:5.2.1→5.2.1,minor:5.3.0→5.3.0,major:6.0.0→6.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	@vercel/turbopack-ecmascript-runtime	*	-	t	f	f	-	-	-	pin:1.0.0→1.0.0	-	-	-	-	-
+npm	javascript/next.js/packages/next/package.json	@vercel/turbopack-ecmascript-runtime	*	-	t	f	f	-	-	-	-	pin:1.0.0→1.0.0|-|-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	acorn	8.14.0	-	t	f	f	-	npm	-	patch:8.14.1→8.14.1,minor:8.15.0→8.15.0,major:9.0.0→9.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	anser	1.4.9	-	t	f	f	-	npm	-	patch:1.4.10→1.4.10,minor:1.5.0→1.5.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	arg	4.1.0	-	t	f	f	-	npm	-	patch:4.1.1→4.1.1,minor:4.2.0→4.2.0,major:5.0.0→5.0.0	-	-	-	-	-,-,-
@@ -1803,17 +1803,17 @@ npm	javascript/next.js/packages/next/package.json	async-retry	1.2.3	-	t	f	f	-	np
 npm	javascript/next.js/packages/next/package.json	async-sema	3.0.0	-	t	f	f	-	npm	-	patch:3.0.1→3.0.1,minor:3.1.0→3.1.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	axe-playwright	2.0.3	-	t	f	f	-	npm	-	patch:2.0.4→2.0.4,minor:2.1.0→2.1.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	babel-loader	10.0.0	-	t	f	f	-	npm	-	patch:10.0.1→10.0.1,minor:10.1.0→10.1.0,major:11.0.0→11.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	babel-plugin-react-compiler	*	-	t	f	f	-	-	-	patch:*→0.0.1,minor:*→0.1.0,major:*→1.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	babel-plugin-react-compiler	*	-	t	f	f	-	-	-	-	-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	babel-plugin-react-compiler	0.0.0-experimental-1371fcb-20260227	-	t	f	f	-	npm	-	patch:0.0.1-foreign→0.0.1-foreign,minor:0.1.0-foreign→0.1.0-foreign,major:2.0.0-rc.1-foreign→2.0.0-rc.1-foreign	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	babel-plugin-transform-define	2.0.0	-	t	f	f	-	npm	-	patch:2.0.1→2.0.1,minor:2.1.0→2.1.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	babel-plugin-transform-react-remove-prop-types	0.4.24	-	t	f	f	-	npm	-	patch:0.4.25→0.4.25,minor:0.5.0→0.5.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	baseline-browser-mapping	^2.9.19	-	t	f	f	-	-	-	pin:2.10.0→2.10.0,major:3.0.0→3.0.0	-	-	-	-	-,-
+npm	javascript/next.js/packages/next/package.json	baseline-browser-mapping	^2.9.19	-	t	f	f	-	-	-	major:^3.0.0→3.0.0	pin:2.10.0→2.10.0,major:3.0.0→3.0.0|-|-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	browserify-zlib	0.2.0	-	t	f	f	-	npm	-	patch:0.2.1→0.2.1,minor:0.3.0→0.3.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	browserslist	4.28.1	-	t	f	f	-	npm	-	patch:4.28.2→4.28.2,minor:4.29.0→4.29.0,major:5.0.0→5.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	buffer	5.6.0	-	t	f	f	-	npm	-	patch:5.6.1→5.6.1,minor:5.7.0→5.7.0,major:6.0.0→6.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	busboy	1.6.0	-	t	f	f	-	npm	-	patch:1.6.1→1.6.1,minor:1.7.0→1.7.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	bytes	3.1.1	-	t	f	f	-	npm	-	patch:3.1.2→3.1.2,minor:3.2.0→3.2.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	caniuse-lite	^1.0.30001579	-	t	f	f	-	-	-	pin:1.1.0→1.1.0,major:2.0.0→2.0.0	-	-	-	-	-,-
+npm	javascript/next.js/packages/next/package.json	caniuse-lite	^1.0.30001579	-	t	f	f	-	-	-	major:^2.0.0→2.0.0	pin:1.1.0→1.1.0,major:2.0.0→2.0.0|-|-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	cli-select	1.1.2	-	t	f	f	-	npm	-	patch:1.1.3→1.1.3,minor:1.2.0→1.2.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	client-only	0.0.1	-	t	f	f	-	npm	-	patch:0.0.2→0.0.2,minor:0.1.0→0.1.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	commander	12.1.0	-	t	f	f	-	npm	-	patch:12.1.1→12.1.1,minor:12.2.0→12.2.0,major:13.0.0→13.0.0	-	-	-	-	-,-,-
@@ -1886,13 +1886,13 @@ npm	javascript/next.js/packages/next/package.json	process	0.11.10	-	t	f	f	-	npm	
 npm	javascript/next.js/packages/next/package.json	punycode	2.1.1	-	t	f	f	-	npm	-	patch:2.1.2→2.1.2,minor:2.2.0→2.2.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	querystring-es3	0.2.1	-	t	f	f	-	npm	-	patch:0.2.2→0.2.2,minor:0.3.0→0.3.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	raw-body	2.4.1	-	t	f	f	-	npm	-	patch:2.4.2→2.4.2,minor:2.5.0→2.5.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	react	^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0	-	t	f	f	-	-	-	patch:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→18.2.1,minor:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→18.3.0,major:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→19.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	react-dom	^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0	-	t	f	f	-	-	-	patch:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→18.2.1,minor:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→18.3.0,major:^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0→19.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	react	^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0	-	t	f	f	-	-	-	-	-	-	-	-	-
+npm	javascript/next.js/packages/next/package.json	react-dom	^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0	-	t	f	f	-	-	-	-	-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	react-refresh	0.12.0	-	t	f	f	-	npm	-	patch:0.12.1→0.12.1,minor:0.13.0→0.13.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	recast	0.23.11	-	t	f	f	-	npm	-	patch:0.23.12→0.23.12,minor:0.24.0→0.24.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	regenerator-runtime	0.13.4	-	t	f	f	-	npm	-	patch:0.13.5→0.13.5,minor:0.14.0→0.14.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	safe-stable-stringify	2.5.0	-	t	f	f	-	npm	-	patch:2.5.1→2.5.1,minor:2.6.0→2.6.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	sass	^1.3.0	-	t	f	f	-	-	-	patch:^1.3.0→1.3.1,minor:^1.3.0→1.4.0,major:^1.3.0 || ^2.0.0→2.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	sass	^1.3.0	-	t	f	f	-	-	-	major:^1.3.0 || ^2.0.0→2.0.0	-	-	-	-	-
 npm	javascript/next.js/packages/next/package.json	sass-loader	16.0.5	-	t	f	f	-	npm	-	patch:16.0.6→16.0.6,minor:16.1.0→16.1.0,major:17.0.0→17.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	schema-utils2	2.7.1	-	t	f	f	-	npm	-	patch:2.7.2→2.7.2,minor:2.8.0→2.8.0,major:3.0.0→3.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	schema-utils3	3.0.0	-	t	f	f	-	npm	-	patch:3.0.1→3.0.1,minor:3.1.0→3.1.0,major:4.0.0→4.0.0	-	-	-	-	-,-,-
@@ -1901,7 +1901,7 @@ npm	javascript/next.js/packages/next/package.json	send	0.18.0	-	t	f	f	-	npm	-	pa
 npm	javascript/next.js/packages/next/package.json	serve-handler	6.1.6	-	t	f	f	-	npm	-	patch:6.1.7→6.1.7,minor:6.2.0→6.2.0,major:7.0.0→7.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	server-only	0.0.1	-	t	f	f	-	npm	-	patch:0.0.2→0.0.2,minor:0.1.0→0.1.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	setimmediate	1.0.5	-	t	f	f	-	npm	-	patch:1.0.6→1.0.6,minor:1.1.0→1.1.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
-npm	javascript/next.js/packages/next/package.json	sharp	^0.35.4	-	t	f	f	-	-	-	pin:0.35.5→0.35.5,minor:0.36.0→0.36.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
+npm	javascript/next.js/packages/next/package.json	sharp	^0.35.4	-	t	f	f	-	-	-	minor:^0.36.0→0.36.0,major:^1.0.0→1.0.0	pin:0.35.5→0.35.5,minor:0.36.0→0.36.0,major:1.0.0→1.0.0|-|-	-	-	-	-,-
 npm	javascript/next.js/packages/next/package.json	shell-quote	1.7.3	-	t	f	f	-	npm	-	patch:1.7.4→1.7.4,minor:1.8.0→1.8.0,major:2.0.0→2.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	source-map	0.6.1	-	t	f	f	-	npm	-	patch:0.6.2→0.6.2,minor:0.7.0→0.7.0,major:1.0.0→1.0.0	-	-	-	-	-,-,-
 npm	javascript/next.js/packages/next/package.json	source-map-loader	5.0.0	-	t	f	f	-	npm	-	patch:5.0.1→5.0.1,minor:5.1.0→5.1.0,major:6.0.0→6.0.0	-	-	-	-	-,-,-

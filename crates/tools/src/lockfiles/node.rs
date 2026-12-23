@@ -14,7 +14,7 @@ pub(super) static DESCRIPTOR: Tool = Tool {
 };
 
 /// Workspace files whose `catalog`/`catalogs` feed `catalog:` specifiers.
-const CATALOGS: [&str; 2] = ["pnpm-workspace.yaml", ".yarnrc.yml"];
+pub(super) const CATALOGS: [&str; 2] = ["pnpm-workspace.yaml", ".yarnrc.yml"];
 
 /// The tool that owns a Node lockfile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,54 +182,57 @@ impl Runner {
                 )));
             }
         }
-        for leaf in node_locks() {
-            if !cwd.join(leaf).is_file() {
-                continue;
+        let leaves: Vec<&str> = node_locks()
+            .into_iter()
+            .filter(|leaf| cwd.join(leaf).is_file())
+            .collect();
+        // No Node tool moves a direct dependency to a version it is told
+        // and keeps its range, so the declaration is pinned for one run of
+        // each lock's engine and restored for the runs below.
+        let mut pinned = pin::apply(&context, DESCRIPTOR.steers, jobs)?;
+        let undeclared = pinned.undeclared(jobs);
+        if !pinned.is_empty() {
+            for leaf in &leaves {
+                let engine = Engine::for_lock(&cwd, leaf, config);
+                refuse_code_sources(engine, root, baseline, directory, leaf)?;
+                self.engine(engine, &context, leaf, None).await?;
+                if engine == Engine::Yarn {
+                    let path = cwd.join(leaf);
+                    let lock = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    std::fs::write(&path, berry_repoint(&lock, &pinned.declarations))
+                        .map_err(|e| e.to_string())?;
+                }
             }
+            pinned.restore()?;
+        }
+        for leaf in leaves {
             let mut engine = Engine::for_lock(&cwd, leaf, config);
-            // Only a lockfile-only package has a targeted job, and the
-            // planner targets only `package-lock.json` entries, so a sibling
-            // lock in the directory regenerates as it would without them.
+            // The planner targets only `package-lock.json` entries among the
+            // packages no manifest declares, so a sibling lock in the
+            // directory regenerates as it would without them.
             // npm moves the entry, whatever engine keeps the lock otherwise:
             // aube keeps an entry its dependents' ranges exclude, npm
             // re-resolves it.
-            let moves: Vec<&Job> = if leaf == "package-lock.json" {
-                jobs.iter()
-                    .copied()
-                    .filter(|job| job.package().is_some())
-                    .collect()
+            let moves: &[&Job] = if leaf == "package-lock.json" {
+                &undeclared
             } else {
-                Vec::new()
+                &[]
             };
             if !moves.is_empty() {
                 engine = Engine::Npm;
             }
             refuse_code_sources(engine, root, baseline, directory, leaf)?;
-            match engine {
-                Engine::Bun => self.bun(driver, &cwd, versions, refresh, public).await?,
-                Engine::Npm => {
-                    self.npm_moves(driver, &cwd, versions, public, &moves)
-                        .await?;
-                    // With the manifest as planned, npm keeps each moved
-                    // entry only where every dependent's range allows it.
-                    self.npm(driver, &cwd, versions, refresh, public).await?;
-                    moved_exactly(
-                        context
-                            .baseline
-                            .get(&context::join(directory, leaf))
-                            .map(|blob| blob.content.as_ref()),
-                        &std::fs::read_to_string(cwd.join(leaf)).unwrap_or_default(),
-                        &moves,
-                    )?;
-                }
-                Engine::Aube => {
-                    self.aube(driver, &cwd, leaf, versions, refresh, public)
-                        .await?
-                }
-                Engine::Yarn => {
-                    self.yarn(driver, root, &cwd, versions, refresh, public)
-                        .await?
-                }
+            if moves.is_empty() {
+                self.engine(engine, &context, leaf, refresh).await?;
+            } else {
+                let read = || std::fs::read_to_string(cwd.join(leaf)).unwrap_or_default();
+                let before = read();
+                self.npm_moves(driver, &cwd, versions, public, moves)
+                    .await?;
+                // With the manifest as planned, npm keeps each moved entry
+                // only where every dependent's range allows it.
+                self.engine(engine, &context, leaf, refresh).await?;
+                moved_exactly(&before, &read(), moves)?;
             }
             if !cwd.join(leaf).is_file() {
                 return Err(format!("tool did not produce {leaf}").into());
@@ -264,6 +267,35 @@ impl Runner {
             }
         }
         Ok(())
+    }
+    /// Regenerate the lock `leaf` with the engine that keeps it.
+    async fn engine(
+        &self,
+        engine: Engine,
+        context: &context::Context<'_>,
+        leaf: &str,
+        refresh: Option<context::Wait>,
+    ) -> Result<(), Failure> {
+        let context::Context {
+            driver,
+            root,
+            versions,
+            public,
+            ..
+        } = *context;
+        let cwd = context.cwd();
+        match engine {
+            Engine::Bun => self.bun(driver, &cwd, versions, refresh, public).await,
+            Engine::Npm => self.npm(driver, &cwd, versions, refresh, public).await,
+            Engine::Aube => {
+                self.aube(driver, &cwd, leaf, versions, refresh, public)
+                    .await
+            }
+            Engine::Yarn => {
+                self.yarn(driver, root, &cwd, versions, refresh, public)
+                    .await
+            }
+        }
     }
     /// A manifest edit that changes recorded dependencies must change the lock.
     fn lock_unchanged(&self, context: &context::Context<'_>, leaf: &str) -> bool {
@@ -486,10 +518,15 @@ impl Runner {
                 "--ignore-scripts".into(),
             ]);
         } else {
+            // In CI, which every run is, aube resolves the whole graph again
+            // when a manifest drifts from its lock, moving packages the
+            // update does not name. The flag has it resolve only what
+            // drifted, as it does elsewhere.
             args.extend([
                 "install".into(),
                 "--lockfile-only".into(),
                 "--ignore-scripts".into(),
+                "--fix-lockfile".into(),
             ]);
         }
         self.node_tool(
@@ -610,6 +647,47 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+/// A Berry `yarn.lock` resolved with `pins` in the manifests, so that the
+/// range each one declares names the release it was pinned to. Yarn locks a
+/// version per range rather than per dependency, so a range that comes back
+/// to the manifest would otherwise resolve afresh, to its newest release.
+/// The install that follows drops the pin and any entry nothing asks for.
+fn berry_repoint(lock: &str, pins: &[(patchula_manager::Dependency, String)]) -> String {
+    let mut out = lock.to_owned();
+    for (dep, target) in pins {
+        let [pin, range] = [target.as_str(), dep.current.as_str()].map(|version| {
+            if dep.name == dep.package {
+                format!("{}@npm:{version}", dep.name)
+            } else {
+                format!("{}@npm:{}@{version}", dep.name, dep.package)
+            }
+        });
+        if pin == range {
+            continue;
+        }
+        out = out
+            .split("\n\n")
+            .filter_map(|entry| {
+                let Some((key, rest)) = entry.split_once(":\n") else {
+                    return Some(entry.to_owned());
+                };
+                let names: Vec<&str> = key.trim_matches('"').split(", ").collect();
+                let has_pin = names.contains(&pin.as_str());
+                if !has_pin && !names.contains(&range.as_str()) {
+                    return Some(entry.to_owned());
+                }
+                let mut names: Vec<&str> = names.into_iter().filter(|n| *n != range).collect();
+                if has_pin {
+                    names.push(&range);
+                }
+                (!names.is_empty()).then(|| format!("\"{}\":\n{rest}", names.join(", ")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+    out
 }
 
 /// The tool name a refusal gives for `engine`, or `None` for an engine that
@@ -1006,13 +1084,7 @@ pub(super) fn npm_locked_versions(lock: &str, package: &str) -> BTreeSet<String>
 /// it: no copy is left at the current version, the target is installed,
 /// and every other version of the package stays as `before` had it.
 /// Anything else is a refusal, which holds the update with its reason.
-fn moved_exactly(before: Option<&str>, after: &str, moves: &[&Job]) -> Result<(), Failure> {
-    if moves.is_empty() {
-        return Ok(());
-    }
-    let Some(before) = before else {
-        return Err("package-lock.json was not in the checkout".into());
-    };
+fn moved_exactly(before: &str, after: &str, moves: &[&Job]) -> Result<(), Failure> {
     let mut wanted = BTreeMap::<&str, (BTreeSet<String>, BTreeSet<String>)>::new();
     for job in moves {
         let (package, current, target) = move_of(job)?;

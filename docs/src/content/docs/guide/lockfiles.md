@@ -12,9 +12,9 @@ without a manifest edit.
 
 | Lockfile | Tool | Command |
 |---|---|---|
-| `aube-lock.yaml`, `pnpm-lock.yaml` | aube | `aube install --lockfile-only --ignore-scripts`, once per lockfile, with aube's `default-lockfile` set to that file's name |
+| `aube-lock.yaml`, `pnpm-lock.yaml` | aube | `aube install --lockfile-only --ignore-scripts --fix-lockfile`, once per lockfile, with aube's `default-lockfile` set to that file's name |
 | `package-lock.json`, `npm-shrinkwrap.json` | aube, or npm | `npm install --package-lock-only --ignore-scripts`; format v1 locks are [refused](/troubleshooting/lockfiles/#what-is-refused) |
-| `yarn.lock` (Classic, v1) | aube | `aube install --lockfile-only --ignore-scripts`, with `default-lockfile` set to `yarn.lock` |
+| `yarn.lock` (Classic, v1) | aube | `aube install --lockfile-only --ignore-scripts --fix-lockfile`, with `default-lockfile` set to `yarn.lock` |
 | `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile`, or `yarn up --recursive '**' --mode=update-lockfile` for maintenance from Yarn 3 |
 | `bun.lock` | Bun | `bun install --lockfile-only --ignore-scripts` |
 | `Cargo.lock` | Cargo | `cargo update -p <crate>@<old> --precise <target>` |
@@ -54,10 +54,9 @@ A successful tool exit alone cannot confirm an update. If a change affects
 recorded dependencies, an unchanged lock blocks the branch. An unrelated
 edit such as a description can leave the lock alone.
 
-The Count checks the requested version in npm, aube, Bun, Cargo, uv,
+The Count checks the requested version in npm, aube, pnpm, Yarn, Bun, Cargo, uv,
 `pylock.toml`, Bundler, Composer, Terraform provider, Helm chart and Pkl
 locks. [Pkl](/ecosystems/pkl/#lockfile) allows a newer release in the same major line.
-`pnpm-lock.yaml` and `yarn.lock` have no version read-back check.
 A manifest that no lockfile covers has nothing to check, so it can share a branch
 with one that has a lockfile.
 [Isolation](/internals/tools/#isolation) explains how tools run without install scripts.
@@ -93,10 +92,18 @@ The Count regenerates a committed one in place. When it sits beside another
 lockfile he regenerates both, each by name, and never lets aube start a new
 one. Where aube reads several, `aube-lock.yaml` wins over `pnpm-lock.yaml`.
 
+### The version an edited range locks
+
+A new range such as `^2.0.0` allows releases newer than the one the Count
+chose, which can still be inside their
+[release-age wait](/guide/lookup-policy/#the-release-age-wait). For Bundler and
+the Node tools he pins the chosen version for one run and restores the range for
+a second, so the lock takes that version and nothing newer.
+
 ## In-range updates {#in-range-updates}
 
 A release that a manifest's range already allows needs no manifest edit. For
-Cargo, `pyproject.toml` (uv), Bundler and Composer the default
+npm, Bun, Cargo, `pyproject.toml` (uv), Bundler and Composer the default
 [version policy](/guide/versioning/#version-policies) is `preserve`, so the
 [daily lockfile PR](/guide/lockfile-maintenance/) carries such a release.
 
@@ -108,7 +115,7 @@ transitive changes the new version needs, which Composer resolves with
 `--with-all-dependencies --minimal-changes`.
 
 - Cargo, uv and Composer are told the exact version on the command line.
-- Bundler cannot be. For it the Count pins the declaration to the
+- Bundler and the Node tools cannot be. For them the Count pins the declaration to the
   target for one resolution, restores the manifest, and resolves again, which
   keeps the locked version and writes the original constraint back into the
   lock. The manifest in the PR is untouched.
@@ -123,8 +130,7 @@ transitive changes the new version needs, which Composer resolves with
   version for its dependencies and gets no lock-only update; a root with its own
   `[package]` always counts that package's dependencies, members or not.
 - Without a committed lockfile there is nothing to change, so the release is
-  not an update. npm and Bun have no such command, so they only get this when
-  the [daily refresh](/guide/lockfile-maintenance/) runs.
+  not an update.
 
 ## Which tool version
 

@@ -819,7 +819,6 @@ fn validate_targets(
     }
     let extraction =
         patchula_manager::Scanner::new(config)?.extract(&patchula_manager::all_read(files))?;
-    let paths: BTreeSet<String> = files.keys().cloned().collect();
     for target in &work.targets {
         let leaf = target.file.rsplit('/').next().unwrap_or("");
         // A lockfile-only change must have moved the lock to its exact target.
@@ -910,7 +909,8 @@ fn validate_targets(
                 )
             }) && roles::files(*manager).manifests.contains(&leaf)
         });
-        if !manifest && !target.file.ends_with(".tf") {
+        let catalog = node::CATALOGS.contains(&leaf);
+        if !manifest && !catalog && !target.file.ends_with(".tf") {
             continue;
         }
         // A lockfile-only change leaves the declaration as it was, so the lock
@@ -930,15 +930,13 @@ fn validate_targets(
                 target.package, target.file
             ));
         };
-        // pnpm and Yarn locks are not read back (aube-lock.yaml is), so the unchanged-lockfile rule
-        // checks them instead. Every lock this runner reads must prove the target.
-        let unread = matches!(dep.manager, Manager::Npm | Manager::Bun)
-            && nearest_dir(&paths, directory(target.file), &node_locks()).is_some_and(|dir| {
-                ![Manager::Npm, Manager::Bun]
-                    .iter()
-                    .flat_map(|manager| roles::files(*manager).locks.readable.iter().copied())
-                    .any(|leaf| paths.contains(&context::join(dir, leaf)))
-            });
+        // A lock records what a project installs: no version for a peer it
+        // leaves to its consumers, for the runtime it supports, or for a
+        // catalog entry no manifest refers to.
+        let unlocked = matches!(
+            dep.kind,
+            patchula_words::DependencyKind::Peer | patchula_words::DependencyKind::Toolchain
+        ) || (catalog && dep.resolved.is_none());
         // A manifest no lockfile covers has no job and nothing to prove: it
         // shares the branch with one that has.
         let locked = ecosystem(dep.manager).is_some_and(|e| {
@@ -948,7 +946,7 @@ fn validate_targets(
                     .iter()
                     .any(|job| job.ecosystem == e && within(directory(target.file), &job.directory))
         });
-        if !unread
+        if !unlocked
             && (locked
                 || (dep.source == Source::Terraform
                     && dep.kind == patchula_words::DependencyKind::Provider))
