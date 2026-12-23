@@ -824,7 +824,7 @@ pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeMap<Job, 
 }
 
 /// The jobs that create a lockfile `lockable` names and `paths` lacks, each
-/// with the file it creates. A directory with any lockfile of the manager,
+/// with the file it creates. A directory with any lockfile of the ecosystem,
 /// one the Count does not regenerate included, has its own already.
 pub fn create_jobs(
     config: &Config,
@@ -836,13 +836,14 @@ pub fn create_jobs(
         .filter(|(manager, _)| config.managers.contains(manager))
         .filter_map(|(manager, path)| {
             let dir = directory(path);
-            let names = roles::files(*manager).locks;
-            let locked = names
-                .supported
+            let own = ecosystem(*manager)?;
+            let locked = Manager::ALL
                 .iter()
-                .chain(names.unsupported)
+                .filter(|manager| ecosystem(**manager) == Some(own))
+                .map(|manager| roles::files(*manager).locks)
+                .flat_map(|names| names.supported.iter().chain(names.unsupported))
                 .any(|name| paths.contains(&join(dir, name)));
-            let mut job = Job::new(ecosystem(*manager)?, dir, Scope::Directory);
+            let mut job = Job::new(own, dir, Scope::Directory);
             job.lockfile = Some(leaf(path).to_owned());
             (!locked).then(|| (job, Locks(BTreeSet::from([(*manager, path.clone())]))))
         })

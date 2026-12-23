@@ -8682,3 +8682,86 @@ fn projects_name_the_lockfile_they_would_have() {
         ]
     );
 }
+
+/// A Node project's lockfile is at its workspace root, in the format of the
+/// package manager the repository uses.
+#[test]
+fn node_projects_name_the_lockfile_of_their_package_manager() {
+    let mut config = config();
+    config.managers = vec![Manager::Npm, Manager::Bun];
+    let named = |files: &[(&str, &str)]| {
+        let files: std::collections::BTreeMap<String, String> = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        let files = patchula_manager::all_read(&files);
+        Scanner::new(&config)
+            .unwrap()
+            .extract(&files)
+            .unwrap()
+            .lockable
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>()
+    };
+    let plain = r#"{"dependencies":{"a":"^1"}}"#;
+    let with = |name: &str| format!(r#"{{"packageManager":"{name}","dependencies":{{"a":"^1"}}}}"#);
+    for (files, expected) in [
+        (vec![("package.json", plain)], vec!["package-lock.json"]),
+        (vec![("package.json", r#"{"type":"module"}"#)], vec![]),
+        (
+            vec![("package.json", r#"{"peerDependencies":{"a":"^1"}}"#)],
+            vec![],
+        ),
+        (
+            vec![("package.json", with("pnpm@10.1.0").as_str())],
+            vec!["pnpm-lock.yaml"],
+        ),
+        (vec![("package.json", with("pnpm@8.1.0").as_str())], vec![]),
+        (
+            vec![("package.json", with("yarn@1.22.22").as_str())],
+            vec!["yarn.lock"],
+        ),
+        (
+            vec![("package.json", with("bun@1.3.0").as_str())],
+            vec!["bun.lock"],
+        ),
+        (
+            vec![
+                ("package.json", plain),
+                (".yarnrc.yml", "nodeLinker: node-modules\n"),
+            ],
+            vec!["yarn.lock"],
+        ),
+        (
+            vec![
+                ("package.json", r#"{"workspaces":["packages/*"]}"#),
+                ("packages/a/package.json", plain),
+                ("site/package.json", plain),
+            ],
+            vec!["package-lock.json", "site/package-lock.json"],
+        ),
+        (
+            vec![
+                ("package.json", r#"{"private":true}"#),
+                ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+                ("packages/a/package.json", plain),
+                ("site/package.json", with("pnpm@10.1.0").as_str()),
+            ],
+            vec!["pnpm-lock.yaml"],
+        ),
+        (
+            vec![("package.json", plain), (".npmrc", "package-lock=false\n")],
+            vec![],
+        ),
+        (
+            vec![
+                ("package.json", with("bun@1.3.0").as_str()),
+                ("bunfig.toml", "[install.lockfile]\nsave = false\n"),
+            ],
+            vec![],
+        ),
+    ] {
+        assert_eq!(named(&files), expected, "{files:?}");
+    }
+}
