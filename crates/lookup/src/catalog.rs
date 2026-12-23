@@ -1095,23 +1095,23 @@ impl<'a> Scan<'a> {
             now,
             ..
         } = self;
-        // Only report releases newer than the eligible proposal of their class.
         // A lockfile update the daily refresh carries has no PR of its own to
         // hold: the refresh waits for it.
         let refreshed = policies
             .iter()
             .any(|(kind, effective)| *kind == Update::Lockfile && carried(effective));
-        held_back.retain(|held| {
-            !superseded(scheme, &result, &held.version, held.update_type)
-                && !(refreshed && held.update_type == Update::Lockfile)
-        });
+        // Only report releases newer than the eligible proposal of their class.
+        let unreported = |version: &str, kind: Update| {
+            superseded(scheme, &result, version, kind) || (refreshed && kind == Update::Lockfile)
+        };
+        held_back.retain(|held| !unreported(&held.version, held.update_type));
         held_back.sort();
         held_back.dedup();
         // Likewise for releases held because their date could not be read.
         not_proposed.extend(
             unread
                 .into_iter()
-                .filter(|(version, kind)| !superseded(scheme, &result, version, *kind))
+                .filter(|(version, kind)| !unreported(version, *kind))
                 .map(|(version, _)| crate::unread_date(version)),
         );
         not_proposed.sort();

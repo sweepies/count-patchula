@@ -1779,6 +1779,17 @@ fn lock_only_updates_keep_the_wait_the_permitted_filter_and_exact_policy() {
         .unwrap();
     assert_eq!(result.updates[0].new_version.as_deref(), Some("1.40.0"));
     assert!(result.held_back.is_empty(), "{:?}", result.held_back);
+    // Nor is one whose date could not be read.
+    let mut undated = releases.clone();
+    undated.versions[2].published_at = None;
+    undated.versions[2].unchecked = true;
+    for (config, unread) in [(&refreshed, 0), (&cfg, 1)] {
+        let result = Evaluator::new(config, Default::default())
+            .unwrap()
+            .evaluate_at(&dep, &undated, instant("2026-10-15T12:00:00Z"))
+            .unwrap();
+        assert_eq!(result.not_proposed.len(), unread);
+    }
     // `permitted` filters a lock-only release like any other: 1.41.0 and 1.42.0
     // are neither proposed nor held back, and 1.40.0 stays.
     let mut filtered = cfg.clone();
