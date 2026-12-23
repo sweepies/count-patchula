@@ -31,7 +31,7 @@ fn github() -> (Arc<FakeGitHub>, Arc<Hosts>) {
         "main",
         "base",
         &BTreeMap::from([
-            ("patchula.pkl".into(),"amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\nrules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }\n".into()),
+            ("patchula.pkl".into(),"amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\" }\n".into()),
             ("package.json".into(),"{\n  \"dependencies\": {\"fixture\": \"1.0.0\", \"owner-closed-a\": \"1.0.0\", \"owner-closed-b\": \"1.0.0\"}\n}\n".into()),
         ]),
         vec![],

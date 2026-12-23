@@ -986,14 +986,13 @@ async fn a_dashboard_the_run_closed_is_not_run_again() {
 // against the lookup it saved (the shadow), so each test below also proves
 // the lookup would have answered the same.
 
-/// One npm dependency, read through the watched catalog and no digest, with
-/// no offer of the missing lockfile.
+/// One npm dependency, read through the watched catalog and no digest.
 fn npm(dashboard: bool, wait: u32) -> BTreeMap<String, String> {
     BTreeMap::from([
         (
             "patchula.pkl".into(),
             format!(
-                "amends \"PatchulaConfig.pkl\"\nprs {{ dashboard = {dashboard} }}\ndefaults {{ waitHours = {wait}\n releaseNotes = false }}\nmanagers = new Listing {{ \"npm\" }}\nrules {{ new Rule {{ select {{ updates {{ \"lockfile\" }} }} apply {{ active = false }} }} }}\n"
+                "amends \"PatchulaConfig.pkl\"\nprs {{ dashboard = {dashboard} }}\ndefaults {{ waitHours = {wait}\n releaseNotes = false }}\nmanagers = new Listing {{ \"npm\" }}\n"
             ),
         ),
         (

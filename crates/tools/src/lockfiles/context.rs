@@ -13,8 +13,6 @@ pub(super) struct Context<'a> {
     pub config: &'a Config,
     pub versions: &'a BTreeMap<String, String>,
     pub maintenance: bool,
-    /// Whether the run creates the lockfile its jobs name.
-    pub creates: bool,
     /// Whether every file the run can read decided public-only, so its
     /// tools may share the `public` cache partition.
     pub public: bool,

@@ -16,7 +16,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | Overview | [Dependency dashboard](/guide/dashboard/) issue with checkboxes | Pull requests, alerts and update logs |
 | Advisories | [OSV.dev](/guide/security/), on by default; image SBOMs checked | GitHub Advisory Database; alerts in the Security tab |
 | Release-age wait | 24 hours by default ([`waitHours`](/guide/lookup-policy/#the-release-age-wait)) | `cooldown` |
-| Lockfile refresh | [Daily](/guide/lockfile-maintenance/), on by default | None |
+| Lockfile refresh | [Weekly](/guide/lockfile-maintenance/), when a rule turns it on | None |
 | Digest pins | Actions and images pinned by default | Existing pins updated; new ones not added |
 | License | MIT | Hosted service; `dependabot-core` is open source |
 
@@ -35,8 +35,9 @@ GitHub.com, and the CLI updates local checkouts directly.
 - **Dependency dashboard.** Lists advisories by severity, updates held back by
   release age, windows or PR limits, failed lookups and closed updates, with
   checkboxes to trigger or batch them.
-- **Lockfile refresh.** One daily PR moves everything the manifests already
-  allow, transitive dependencies included, without editing them.
+- **Lockfile refresh.** One PR a week, once a rule turns it on, moves everything
+  the manifests already allow, transitive dependencies included, without editing
+  them.
 - **Local checkout updates.** `patchula lookup`, `patchula apply` and the
   [TUI](/guide/tui/) work before you push. Dependabot operates through PRs only.
 - **Multi-repository scaling.** One server shares warm caches, lockfile tools

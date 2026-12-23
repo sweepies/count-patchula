@@ -90,8 +90,8 @@ pub struct Job {
     /// that moves one fails. Only mise jobs name any.
     pub redirected: BTreeSet<String>,
     /// The lockfile a mise job writes in `directory`, when it is not
-    /// `mise.lock`: an environment configuration's `mise.<env>.lock`. Or the
-    /// one a job creates. No other job names one.
+    /// `mise.lock`: an environment configuration's `mise.<env>.lock`. No
+    /// other job names one.
     pub lockfile: Option<String>,
     /// The request whose lockfile entry a mise job moves, when the
     /// declaration still makes one after the update.
@@ -823,33 +823,6 @@ pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeMap<Job, 
     jobs
 }
 
-/// The jobs that create a lockfile `lockable` names and `paths` lacks, each
-/// with the file it creates. A directory with any lockfile of the ecosystem,
-/// one the Count does not regenerate included, has its own already.
-pub fn create_jobs(
-    config: &Config,
-    lockable: &patchula_manager::Lockable,
-    paths: &BTreeSet<String>,
-) -> BTreeMap<Job, Locks> {
-    lockable
-        .iter()
-        .filter(|(manager, _)| config.managers.contains(manager))
-        .filter_map(|(manager, path)| {
-            let dir = directory(path);
-            let own = ecosystem(*manager)?;
-            let locked = Manager::ALL
-                .iter()
-                .filter(|manager| ecosystem(**manager) == Some(own))
-                .map(|manager| roles::files(*manager).locks)
-                .flat_map(|names| names.supported.iter().chain(names.unsupported))
-                .any(|name| paths.contains(&join(dir, name)));
-            let mut job = Job::new(own, dir, Scope::Directory);
-            job.lockfile = Some(leaf(path).to_owned());
-            (!locked).then(|| (job, Locks(BTreeSet::from([(*manager, path.clone())]))))
-        })
-        .collect()
-}
-
 /// Whether a locked version is the requested one. SemVer build metadata does
 /// not order versions, so a request without it matches any build: the advisory
 /// for `zstd-sys` fixes `2.1.2`, which the lock records as `2.1.2+zstd.1.5.7`.
@@ -1160,9 +1133,6 @@ pub struct Work<'a> {
     pub cargo_cooldowns: &'a BTreeMap<String, patchula_manager::CargoCooldown>,
     /// Whether the plan is lockfile maintenance.
     pub maintenance: bool,
-    /// Whether the plan's jobs create the lockfiles they name, which is
-    /// maintenance too.
-    pub creates: bool,
 }
 
 /// A requested change the run must prove from the files it writes, as

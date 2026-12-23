@@ -325,12 +325,7 @@ impl Runner {
                 .any(|j| j.ecosystem == Ecosystem::FluxBundle && j.package() == Some(path));
             let mise_file =
                 mise && (super::mise::listed(&scanner, path) || super::mise::idiomatic_file(path));
-            let ignores = work.creates && path.rsplit('/').next() == Some(".gitignore");
-            let needed = materialized(path)
-                || work.edits.contains_key(path)
-                || bundle
-                || mise_file
-                || ignores;
+            let needed = materialized(path) || work.edits.contains_key(path) || bundle || mise_file;
             if !needed && !cargo && !actions {
                 continue;
             }

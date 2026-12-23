@@ -13,7 +13,7 @@ Expand the error on the [dashboard](/guide/dashboard/) and find the first failin
 | Lookup worked, but the tool gets a 401 or 403 | Check the operator's [`tools` setting and allowed installations](/guide/private-registries/#private-registries-in-lockfile-tools). |
 | The tool finished, but the result was rejected | Check [result verification](/guide/lockfiles/#checking-the-result) and the [ecosystem's lockfile rules](/ecosystems/overview/). |
 | The same refusal returns every run | Find the format or declaration below. A retry alone cannot change the repository. |
-| Only the scheduled refresh is missing | Check [when it runs](/guide/lockfile-maintenance/#when-it-runs) and whether today's refresh already ran. |
+| Only the scheduled refresh is missing | Check that a rule [turns it on](/guide/lockfile-maintenance/), [when it runs](/guide/lockfile-maintenance/#when-it-runs) and whether it already ran since the last window opened. |
 
 After fixing the cause, preview with `patchula apply --dry-run` in the checkout or request a [repository recheck](/guide/dashboard/#checkboxes) after the fix lands.
 

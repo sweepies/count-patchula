@@ -1779,7 +1779,7 @@ mod tests {
         for (path, text) in [
             (
                 "patchula.pkl",
-                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\nrules { new Rule { select { updates { \"lockfile\" }; managers { \"npm\" } } apply { active = false } } }\n",
+                "amends \"PatchulaConfig.pkl\"\ndefaults { waitHours = 0 }\nmanagers = new Listing { \"npm\"; \"github-actions\" }\n",
             ),
             (
                 "package.json",
@@ -1849,7 +1849,7 @@ mod tests {
                 .collect();
             patchula_update::plan_controls(
                 &work.report,
-                work.evaluator.as_ref().unwrap(),
+                work.config.as_ref().unwrap(),
                 &dependencies,
                 &work.snapshot,
                 false,
@@ -1885,8 +1885,7 @@ mod tests {
             Some(projected)
         );
         let branches = &dry.actions.unwrap().branches;
-        assert_eq!(branches.len(), 2, "{branches:?}");
-        assert_eq!(branches[1].branch, "patchula/lock-file-maintenance");
+        assert_eq!(branches.len(), 1, "{branches:?}");
         assert_eq!(branches[0].files[0].path, "package.json");
         assert!(
             branches[0].files[0]

@@ -195,12 +195,7 @@ impl Evaluator {
     /// error is the error, never a wait of 0.
     pub fn catalog_wait_hours(&self, dep: &Dependency) -> Result<u32> {
         let mut shortest = None;
-        let locked = dep.proposing().lock.locked(dep.resolved.as_deref());
-        for kind in Update::ALL.iter().copied() {
-            // Only a dependency with a lock to move has lockfile updates.
-            if kind == Update::Lockfile && locked.is_none() {
-                continue;
-            }
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             if effective.policy.active {
                 shortest = Some(shortest.map_or(effective.policy.wait_hours, |w: u32| {
@@ -210,17 +205,12 @@ impl Evaluator {
         }
         Ok(shortest.unwrap_or(0))
     }
-    /// Whether the daily refresh of the lockfiles carries `dep`'s `lockfile`
-    /// updates, so they get no PR of their own.
-    pub fn refresh_carries(&self, dep: &Dependency) -> Result<bool> {
-        Ok(carried(&self.effective(dep, Update::Lockfile)?))
-    }
     /// Every group an update of `dep` may join, under the rules or under
     /// `security.apply`, whatever its lookup found: a grouped PR's
     /// membership is read from it, failed lookups included.
     pub fn groups(&self, dep: &Dependency) -> Result<std::collections::BTreeSet<String>> {
         let mut groups = std::collections::BTreeSet::new();
-        for kind in Update::ALL.iter().copied() {
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             groups.extend(effective.policy.group.clone());
             groups.extend(self.secured(effective).policy.group);
@@ -231,7 +221,7 @@ impl Evaluator {
     /// Effective class exclusions, including digest policy, are report evidence.
     pub fn disabled_updates(&self, dep: &Dependency) -> Result<Vec<Update>> {
         let mut disabled = Vec::new();
-        for kind in Update::ALL.iter().copied() {
+        for kind in proposed() {
             let effective = self.effective(dep, kind)?;
             if self.ignored(dep)
                 || !effective.policy.active
@@ -429,10 +419,8 @@ impl Evaluator {
                     .unwrap_or(true);
         }
         if self.ignored(dep)
-            || !Update::ALL
-                .iter()
-                .copied()
-                .filter(|kind| *kind != Update::Digest)
+            || ![Update::Major, Update::Minor, Update::Patch, Update::Pin]
+                .into_iter()
                 .any(|k| {
                     self.effective(dep, k)
                         .map(|effective| effective.policy.active)
@@ -479,11 +467,7 @@ impl Evaluator {
         };
         // A lockfile-only package's fix may be a prerelease.
         let mut prereleases = !baseline.0.pre.is_empty() || dep.kind == DependencyKind::Transitive;
-        for kind in Update::ALL
-            .iter()
-            .copied()
-            .filter(|kind| *kind != Update::Digest)
-        {
+        for kind in [Update::Major, Update::Minor, Update::Patch, Update::Pin] {
             let Ok(effective) = self.effective(dep, kind) else {
                 return Candidates::versions();
             };
@@ -755,7 +739,9 @@ impl Evaluator {
     /// locks to: the strictest effective wait the rules give `deps`, the
     /// repository's dependencies in the lock's ecosystem, for a `lockfile`
     /// update, or `None` when none gives one. A rule error is the error,
-    /// named for its dependency, never a wait of 0.
+    /// named for its dependency, never a wait of 0. The refresh is running, so
+    /// whether `deps` are active does not matter: a rule that turned it on by
+    /// the lockfile's path selects none of them.
     pub fn lockfile_wait_hours<'d>(
         &self,
         deps: impl IntoIterator<Item = &'d Dependency>,
@@ -765,9 +751,7 @@ impl Evaluator {
             let effective = self
                 .effective(dep, Update::Lockfile)
                 .map_err(|error| format!("{}: {error}", dep.name))?;
-            if effective.policy.active {
-                strictest = strictest.max(Some(effective.policy.wait_hours));
-            }
+            strictest = strictest.max(Some(effective.policy.wait_hours));
         }
         Ok(strictest)
     }
@@ -1198,11 +1182,13 @@ impl Evaluator {
             .map(|(_, v)| v.clone()))
     }
 }
-/// Whether the daily refresh of the lockfiles carries a `lockfile` update
-/// under `effective`: every one but those a rule gives a group, `""` for a PR
-/// of its own.
-fn carried(effective: &Effective<'_>) -> bool {
-    effective.policy.group.is_none()
+/// The update types a lookup can propose: every one but the refresh of whole
+/// lockfiles, which reads no catalog.
+fn proposed() -> impl Iterator<Item = Update> {
+    Update::ALL
+        .iter()
+        .copied()
+        .filter(|kind| *kind != Update::Lockfile)
 }
 /// The baseline `evaluate_with` reads for `current` when no catalog
 /// resolves it, as a text `scheme` parses back to the same version: the
@@ -1339,17 +1325,18 @@ fn permitted_matches(permitted: Option<&Filter>, scheme: Ecosystem, text: &str) 
 fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
-/// Whether two candidates are on one track: a pin with a pin, a release the
-/// declared range allows with another that moves the lock, otherwise the
+/// Whether two candidates are on one track: a pin with a pin, otherwise the
 /// same npm-style class against `baseline`. A next pre-1.0 compatibility
 /// boundary and a numeric-major alternative are both kept, even though Cargo
 /// calls both major.
 fn same_track(baseline: &Parsed, a: (&Parsed, Update), b: (&Parsed, Update)) -> bool {
-    let apart = |kind| matches!(kind, Update::Pin | Update::Lockfile);
-    if apart(a.1) || apart(b.1) {
-        return a.1 == b.1;
+    match (a.1 == Update::Pin, b.1 == Update::Pin) {
+        (true, true) => true,
+        (false, false) => {
+            Ecosystem::Npm.classify(baseline, a.0) == Ecosystem::Npm.classify(baseline, b.0)
+        }
+        _ => false,
     }
-    Ecosystem::Npm.classify(baseline, a.0) == Ecosystem::Npm.classify(baseline, b.0)
 }
 fn release_age(version: &Version, now: DateTime<Utc>) -> Option<ReleaseAge> {
     version.published_at.map(|published_at| ReleaseAge {

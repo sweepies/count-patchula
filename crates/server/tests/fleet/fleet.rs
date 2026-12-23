@@ -155,7 +155,7 @@ impl Repo {
         };
         self.configured().then(|| {
             format!(
-                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = {} }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\nrules {{ new Rule {{ select {{ updates {{ \"lockfile\" }} }} apply {{ active = false }} }} }}\n",
+                "amends \"PatchulaConfig.pkl\"\nuseVersionsHost = false\nprs {{ dashboard = {} }}\nsecurity {{ images = false }}\ndefaults {{\n  waitHours = {}\n  releaseNotes = false{active}\n}}\nmanagers = new Listing {{\n  \"npm\"\n  \"dockerfile\"\n  \"github-actions\"\n}}\n",
                 self.dashboard, self.wait
             )
         })

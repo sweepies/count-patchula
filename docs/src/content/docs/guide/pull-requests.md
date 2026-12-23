@@ -19,8 +19,7 @@ dependency and the line it moves along:
 | a [Pkl package's repository](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) | `patchula/jdx-hk`, and `patchula/major-jdx-hk` for its majors |
 | new pins and digests | `patchula/pin-dependencies` |
 | a pin that fixes an advisory, or pins [reference data](/guide/configuration/#reference-data) | `patchula/pin-lodash` |
-| the daily [lockfile update](/guide/lockfile-maintenance/) | `patchula/lock-file-maintenance` |
-| the [missing lockfiles](/guide/lockfile-maintenance/#missing-lockfiles) | `patchula/add-lockfiles` |
+| [lockfile maintenance](/guide/lockfile-maintenance/) | `patchula/lock-file-maintenance` |
 | the batch | `patchula/batch` |
 
 Registry-qualified packages use the package name, not the registry URL, so a
@@ -58,7 +57,7 @@ exception.
 `rebase = "conflicts"` (the default) leaves a branch on an older base while it
 still applies cleanly. `"behind"` rebases whenever the base moves. Branches with
 regenerated lockfiles are rebuilt whenever the base changes, since a moved base
-can change what the tool resolves. The daily lockfile update is rebuilt only
+can change what the tool resolves. Lockfile maintenance is rebuilt only
 when the base changes a file it writes.
 
 ### The rebasing banner
@@ -218,9 +217,6 @@ A newer version can still get a PR. Reopen the original to undo your choice
 or use the [dashboard](/guide/dashboard/) to request a new PR. Renaming a
 group or changing `prs.branch` creates a different branch identity, so a
 previously closed target can appear again.
-
-Closing the PR that [adds missing lockfiles](/guide/lockfile-maintenance/#missing-lockfiles)
-declines every missing lockfile, including those of projects added later.
 
 ### When cleanup waits
 

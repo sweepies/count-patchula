@@ -58,8 +58,6 @@ typealias Source =
 /// ranges their manifests declare. It names no package, so only rules without
 /// `packages`, `dependencies`, `sources`, `kinds` or `current` apply to it, and
 /// `files` matches the lockfile's path.
-/// A release the declared range already allows is a `lockfile` update too,
-/// carried by that PR unless a rule gives it a group (`""` for its own PR).
 typealias Update = "major" | "minor" | "patch" | "lockfile" | "digest" | "pin"
 typealias VersionPolicy = "exact" | "preserve" | "widen"
 typealias ToolingWarning =
@@ -333,18 +331,19 @@ managers: Listing<Manager> = new {
   "regex"
 }
 defaults: Policy = new {}
-/// Rules apply in order after `defaults`. The first two are built in; assigning
-/// a new Listing to `rules` drops both.
+/// Rules apply in order after `defaults`. The first three are built in; assigning
+/// a new Listing to `rules` drops them all.
 ///
 /// 1. Reference data (CA root bundles, time zone data, the public suffix list)
 ///    is only useful while current, so its updates skip the release-age wait
 ///    and schedule windows, get their own PR and merge once checks pass.
 /// 2. npm, Bun, Cargo, pyproject, Bundler and Composer record the versions they
 ///    install in a lockfile, so their ranges are preserved and a release a
-///    range already allows moves only the lockfile. The two rules set different
-///    fields, so their order does not matter; both come before yours.
+///    range already allows moves only the lockfile.
+/// 3. `lockfile` updates, which refresh whole lockfiles, are off. A rule that
+///    turns them on gets them on Mondays, whatever windows `defaults` has.
 ///
-/// Later rules can change either.
+/// Yours come after these and can change any of them.
 rules: Listing<Rule> = new {
   new Rule {
     note = "Reference data: no wait, no window, its own PR, merged once checks pass."
@@ -363,6 +362,16 @@ rules: Listing<Rule> = new {
       managers = new Listing { "npm"; "bun"; "cargo"; "pyproject"; "bundler"; "composer" }
     }
     apply { versions = "preserve" }
+  }
+  new Rule {
+    note = "Refreshes of whole lockfiles are off, and weekly once a rule turns them on."
+    select { updates = new Listing { "lockfile" } }
+    apply {
+      active = false
+      windows = new Listing {
+        new Window { cron = new Listing { "0 3 * * 1" } }
+      }
+    }
   }
 }
 files: Listing<FileSet> = new {}

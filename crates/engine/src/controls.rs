@@ -64,7 +64,7 @@ impl Engine {
     /// Read-only lookup has no write plans or manifest texts. Project
     /// just the ordinary branches it would have offered.
     pub(super) async fn save_lookup_controls(&self, work: &Work) -> Result<()> {
-        let Some(evaluator) = &work.evaluator else {
+        let Some(config) = &work.config else {
             return Ok(());
         };
         if work.report.status != Status::Complete {
@@ -73,7 +73,7 @@ impl Engine {
         let dependencies: Vec<_> = work.dependencies.iter().map(|d| &d.dependency).collect();
         let plans = patchula_update::plan_controls(
             &work.report,
-            evaluator,
+            config,
             &dependencies,
             &work.snapshot,
             false,

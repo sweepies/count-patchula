@@ -5,7 +5,7 @@
 //! `job()` errors and generation failures produce. Tests that run a tool
 //! live in patchula-tools.
 use super::*;
-use crate::maintenance::{LastCreation, LastRefresh, creation, maintenance, record_refresh};
+use crate::maintenance::{LastRefresh, maintenance, record_refresh};
 use crate::plan::Hold;
 use crate::pull_requests::merge_requested;
 use patchula_lockfiles::{self as contract, Ecosystem, Job, Scope};
@@ -54,7 +54,6 @@ fn repo() -> Repository {
 fn snapshot(files: &BTreeMap<String, String>) -> Snapshot {
     Snapshot {
         cargo_cooldowns: Default::default(),
-        lockable: Default::default(),
         blobs: Default::default(),
         paths: files.keys().cloned().collect(),
         files: files
@@ -77,7 +76,16 @@ fn monday() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T01:00:00Z".parse().unwrap()
 }
 
-/// The refresh plan of a repository with a `Cargo.lock`, under `rules`.
+/// The rule that turns refreshes on, with their built-in windows.
+const WEEKLY: &str = "new Rule { select { updates { \"lockfile\" } } apply { active = true } }";
+/// The rule that turns refreshes on without windows, which is daily.
+const DAILY: &str = "new Rule { select { updates { \"lockfile\" } } apply { active = true; windows = new Listing {} } }";
+/// The default config with daily refreshes.
+fn refreshing() -> Config {
+    config_with(&format!("rules {{ {DAILY} }}"))
+}
+/// The refresh plan of a repository with a `Cargo.lock`, under `rules`. Its
+/// `defaults` have a daily window.
 fn refresh_at(
     rules: &str,
     since: Option<&str>,
@@ -87,9 +95,12 @@ fn refresh_at(
 ) -> Option<Plan> {
     let files = BTreeMap::from([("Cargo.lock".into(), "version = 4\n".into())]);
     let open = open.then(|| "patchula/lock-file-maintenance".to_owned());
+    let config = config_with(&format!(
+        "defaults {{ windows {{ new Window {{ cron {{ \"0 3 * * *\" }} }} }} }}\nrules {{ {rules} }}"
+    ));
     maintenance(
         &repo(),
-        &Planning::new(&config_with(rules), &[], &snapshot(&files)).unwrap(),
+        &Planning::new(&config, &[], &snapshot(&files)).unwrap(),
         since.map(|since| since.parse().unwrap()),
         now.parse().unwrap(),
         last,
@@ -102,7 +113,7 @@ async fn recorded(at: &str, hold: Hold) -> Option<LastRefresh> {
     let cache = patchula_cache::Cache::open(":memory:", Default::default())
         .await
         .unwrap();
-    let mut plan = refresh_at("", None, at, None, false).unwrap();
+    let mut plan = refresh_at(DAILY, None, at, None, false).unwrap();
     plan.hold(hold);
     record_refresh(&cache, &[plan], &[], at.parse().unwrap())
         .await
@@ -113,11 +124,11 @@ async fn recorded(at: &str, hold: Hold) -> Option<LastRefresh> {
         .unwrap()
 }
 
-/// Lockfiles are refreshed on the first run of each day, and an ordinary run
-/// in between keeps only the PR a refresh left open, or its refusal.
+/// Without windows, lockfiles are refreshed on the first run of each day, and
+/// an ordinary run in between keeps only the PR a refresh left open, or its refusal.
 #[tokio::test]
 async fn lockfiles_are_refreshed_once_a_day() {
-    let run = |now, last, open| refresh_at("", None, now, last, open);
+    let run = |now, last, open| refresh_at(DAILY, None, now, last, open);
     let first = run("2026-10-19T15:00:00Z", None, false).unwrap();
     assert_eq!(first.action().branch, "patchula/lock-file-maintenance");
     assert_eq!(first.action().status, BranchStatus::Planned);
@@ -144,17 +155,18 @@ async fn lockfiles_are_refreshed_once_a_day() {
     assert!(recorded("2026-10-19T15:00:00Z", blocked).await.is_none());
 }
 
-/// Windows replace the daily refresh: one that opened since the last refresh
-/// is due, however long ago the last run was.
+/// Refreshes are off until a rule turns them on, and then weekly whatever
+/// `defaults` says: a window that opened since the last refresh is due, however
+/// long ago the last run was.
 #[tokio::test]
 async fn a_refresh_follows_its_windows() {
-    let monday = "defaults { windows { new Window { cron { \"0 3 * * 1\" } } } }";
     let due = |since, now, last: Option<&LastRefresh>| {
-        refresh_at(monday, since, now, last, false).is_some()
+        refresh_at(WEEKLY, since, now, last, false).is_some()
     };
     assert!(!due(None, "2026-10-19T15:00:00Z", None));
     let before = Some("2026-10-19T02:00:00Z");
     assert!(due(before, "2026-10-19T15:00:00Z", None));
+    assert!(refresh_at("", before, "2026-10-19T15:00:00Z", None, false).is_none());
     let last = recorded("2026-10-19T15:00:00Z", Hold::LockfilesCurrent).await;
     let last = last.as_ref();
     assert!(!due(None, "2026-10-25T15:00:00Z", last));
@@ -168,7 +180,7 @@ async fn a_refresh_follows_its_windows() {
 fn rules_apply_to_lockfile_updates() {
     let rule = |select: &str, apply: &str| {
         refresh_at(
-            &format!("rules {{ new Rule {{ select {{ {select} }} apply {{ {apply} }} }} }}"),
+            &format!("{DAILY}\nnew Rule {{ select {{ {select} }} apply {{ {apply} }} }}"),
             None,
             "2026-10-19T15:00:00Z",
             None,
@@ -185,116 +197,11 @@ fn rules_apply_to_lockfile_updates() {
     assert!(rule("updates { \"lockfile\" }", "active = false").is_none());
 }
 
-/// The plan that creates the lockfiles of two crates, `a` without one and
-/// `b` with one, under `rules`.
-fn creation_at(rules: &str, version: &str, last: Option<&LastCreation>) -> Option<Plan> {
-    creation_on(rules, version, monday(), last, &Default::default())
-}
-fn creation_on(
-    rules: &str,
-    version: &str,
-    now: chrono::DateTime<chrono::Utc>,
-    last: Option<&LastCreation>,
-    open: &BTreeSet<String>,
-) -> Option<Plan> {
-    let manifest =
-        |version: &str| format!("[package]\nname='p'\n[dependencies]\nserde='{version}'\n");
-    let files = BTreeMap::from([
-        ("a/Cargo.toml".into(), manifest(version)),
-        ("b/Cargo.toml".into(), manifest("1")),
-        ("b/Cargo.lock".into(), "version = 4\n".into()),
-    ]);
-    let config = config_with(rules);
-    let extraction = patchula_manager::Scanner::new(&config)
-        .unwrap()
-        .extract(&patchula_manager::all_read(&files))
-        .unwrap();
-    let mut snapshot = snapshot(&files);
-    snapshot.lockable = extraction.lockable;
-    creation(
-        &repo(),
-        &Planning::new(
-            &config,
-            &extraction.dependencies.iter().collect::<Vec<_>>(),
-            &snapshot,
-        )
-        .unwrap(),
-        None,
-        now,
-        last,
-        open,
-    )
-    .unwrap()
-}
-
-/// A project without a lockfile gets one in a PR apart from the daily
-/// refresh. Closing it declines the lockfiles whatever the manifests say
-/// later, and only its owner merges it.
-#[tokio::test]
-async fn missing_lockfiles_get_a_pr_of_their_own() {
-    let plan = creation_at("defaults { merge = true }", "1", None).unwrap();
-    assert_eq!(plan.action().branch, "patchula/add-lockfiles");
-    assert_eq!(plan.action().status, BranchStatus::Planned);
-    assert!(!merge_requested(&plan));
-    let jobs: Vec<_> = plan
-        .lock_jobs()
-        .iter()
-        .map(|job| (job.directory.as_str(), job.lockfile.as_deref()))
-        .collect();
-    assert_eq!(jobs, [("a", Some("Cargo.lock"))]);
-    let edited = creation_at("", "2", None).unwrap();
-    assert_eq!(edited.update_key(), plan.update_key());
-    assert_ne!(
-        edited.input_fingerprint(),
-        plan.input_fingerprint(),
-        "a changed manifest makes the open PR's lockfile stale"
-    );
-    let off = "rules { new Rule { select { updates { \"lockfile\" } } apply { active = false } } }";
-    assert!(creation_at(off, "1", None).is_none());
-    let window = "defaults { windows { new Window { cron { \"0 3 * * 1\" } } } }";
-    assert!(creation_at(window, "1", None).unwrap().held(&Hold::Window));
-
-    // The repository ignores the lockfile: nothing to do until tomorrow, or
-    // until a manifest changes.
-    let cache = patchula_cache::Cache::open(":memory:", Default::default())
-        .await
-        .unwrap();
-    let mut current = creation_at("", "1", None).unwrap();
-    current.hold(Hold::LockfilesCurrent);
-    record_refresh(&cache, &[current], &[], monday())
-        .await
-        .unwrap();
-    let last = cache
-        .state::<LastCreation>(&crate::maintenance::refresh_scope("demo/app"))
-        .await
-        .unwrap();
-    assert!(creation_at("", "1", last.as_ref()).is_none());
-    assert!(creation_at("", "2", last.as_ref()).is_some());
-
-    // The open PR is made again on a new day, in case the last run left a
-    // lockfile out.
-    let open = BTreeSet::from(["patchula/add-lockfiles".to_owned()]);
-    let tomorrow = monday() + chrono::Duration::days(1);
-    let again = creation_on("", "1", tomorrow, last.as_ref(), &open).unwrap();
-    assert!(again.retry());
-    let mut refused = creation_at("", "1", None).unwrap();
-    refused.hold(Hold::Refused("no".into()));
-    record_refresh(&cache, &[refused], &[], monday())
-        .await
-        .unwrap();
-    let last = cache
-        .state::<LastCreation>(&crate::maintenance::refresh_scope("demo/app"))
-        .await
-        .unwrap();
-    let same_day = creation_on("", "1", monday(), last.as_ref(), &open).unwrap();
-    assert!(!same_day.retry());
-}
-
 #[test]
 fn mise_lock_is_refreshed_and_unlocked_manifests_need_no_job() {
     let files = BTreeMap::from([("mise.toml".into(), "[tools]\nnode='22.0.0'\n".into())]);
     let mut snapshot = snapshot(&files);
-    let config = config();
+    let config = refreshing();
     let dep = patchula_manager::Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(&files))
@@ -408,7 +315,7 @@ fn actions_lock_maintenance_needs_the_lockfile() {
         (".github/workflows/ci.yml".to_owned(), workflow.to_owned()),
         ("Cargo.lock".to_owned(), "version = 4\n".to_owned()),
     ]);
-    let config = config();
+    let config = refreshing();
     let jobs = |files: &BTreeMap<String, String>| {
         maintenance(
             &repo(),
@@ -1063,31 +970,8 @@ fn lock_only_plan(
     current: &str,
     target: &str,
 ) -> (Plan, Vec<patchula_manager::Dependency>) {
-    let (mut plans, dependencies) = lock_only_plans(
-        &config(),
-        "minor",
-        (manager, source),
-        files,
-        manifest,
-        name,
-        current,
-        target,
-    );
-    assert_eq!(plans.len(), 1);
-    (plans.remove(0), dependencies)
-}
-#[allow(clippy::too_many_arguments)]
-fn lock_only_plans(
-    config: &Config,
-    kind: &str,
-    (manager, source): (&str, &str),
-    files: &BTreeMap<String, String>,
-    manifest: &str,
-    name: &str,
-    current: &str,
-    target: &str,
-) -> (Vec<Plan>, Vec<patchula_manager::Dependency>) {
-    let extraction = patchula_manager::Scanner::new(config)
+    let config = config();
+    let extraction = patchula_manager::Scanner::new(&config)
         .unwrap()
         .extract(&patchula_manager::all_read(files))
         .unwrap();
@@ -1103,15 +987,15 @@ fn lock_only_plans(
             "manager": manager, "name": dep.name, "package": dep.package,
             "current": {"value": dep.current, "version": dep.resolved, "digest": null},
             "updates": [{"newValue": null, "newVersion": target, "newDigest": null,
-                "updateType": kind, "group": null}],
+                "updateType": "minor", "group": null}],
             "metadata": {"source": source, "kinds": ["production"], "locations": []}
         }]
     }]))
     .unwrap();
-    let plans = crate::plan(
+    let mut plans = crate::plan(
         &repository,
         &Planning::new(
-            config,
+            &config,
             &extraction.dependencies.iter().collect::<Vec<_>>(),
             &snapshot(files),
         )
@@ -1121,37 +1005,9 @@ fn lock_only_plans(
         monday(),
     )
     .unwrap();
+    assert_eq!(plans.len(), 1);
     assert_eq!(current, dep.resolved.as_deref().unwrap());
-    (plans, extraction.dependencies)
-}
-
-/// The daily refresh carries in-range releases, so only a rule that gives a
-/// dependency a group, `""` for none, gets it a PR.
-#[test]
-fn an_in_range_release_has_its_own_pr_only_when_a_rule_gives_a_group() {
-    let (manager, source, files, manifest, package, locked, _) = lock_only_cases().remove(0);
-    let plans = |group: Option<&str>| {
-        let mut config = config();
-        config.defaults.group = group.map(str::to_owned);
-        lock_only_plans(
-            &config,
-            "lockfile",
-            (manager, source),
-            &files,
-            manifest,
-            package,
-            locked,
-            "13.2.1",
-        )
-        .0
-    };
-    assert!(plans(None).is_empty());
-    for group in ["", "gems"] {
-        let own = plans(Some(group));
-        assert_eq!(own.len(), 1, "{group}");
-        assert_eq!(own[0].action().status, BranchStatus::Planned);
-        assert_eq!(own[0].lock_jobs().len(), 1);
-    }
+    (plans.remove(0), extraction.dependencies)
 }
 
 #[test]
@@ -2813,7 +2669,7 @@ mod goldens {
         ]);
         let plan = maintenance(
             &repo(),
-            &Planning::new(&config(), &[], &snapshot(&files)).unwrap(),
+            &Planning::new(&refreshing(), &[], &snapshot(&files)).unwrap(),
             None,
             monday(),
             None,
@@ -3270,8 +3126,7 @@ fn broken_current_rule() -> Config {
         "/repo/patchula.pkl",
         BTreeMap::from([(
             "/repo/patchula.pkl".into(),
-            "amends \"PatchulaConfig.pkl\"\nrules { new Rule { select { current = \"semver:>>1\" } apply { waitHours = 72 } } }\n"
-                .into(),
+            format!("amends \"PatchulaConfig.pkl\"\nrules {{ {DAILY} new Rule {{ select {{ current = \"semver:>>1\" }} apply {{ waitHours = 72 }} }} }}\n"),
         )]),
     )
     .unwrap()
@@ -3962,14 +3817,8 @@ fn assert_controls_match(
             None,
             monday(),
         );
-        let planning = Planning::new(config, &dependencies, snapshot).unwrap();
-        let controls = crate::plan_controls(
-            repository,
-            &planning.evaluator,
-            &dependencies,
-            snapshot,
-            allow_pending,
-        );
+        let controls =
+            crate::plan_controls(repository, config, &dependencies, snapshot, allow_pending);
         match (plans, controls) {
             (Ok(plans), Ok(controls)) => {
                 let expected: Vec<_> = plans
@@ -4085,13 +3934,12 @@ fn plan_controls_match_the_plans() {
     let refs: Vec<_> = dependencies.iter().collect();
     let mut unread = snapshot.clone();
     unread.files.remove("a/Cargo.toml");
-    let evaluator = Planning::new(&config, &refs, &snapshot).unwrap().evaluator;
-    assert!(crate::plan_controls(&repository, &evaluator, &refs, &unread, false).is_err());
+    assert!(crate::plan_controls(&repository, &config, &refs, &unread, false).is_err());
     assert_controls_match(&repository, &config, &dependencies, &unread);
 
     // A report without its extraction commit fails both.
     let mut uncommitted = repository.clone();
     uncommitted.commit = None;
-    assert!(crate::plan_controls(&uncommitted, &evaluator, &refs, &snapshot, false).is_err());
+    assert!(crate::plan_controls(&uncommitted, &config, &refs, &snapshot, false).is_err());
     assert_controls_match(&uncommitted, &config, &dependencies, &snapshot);
 }

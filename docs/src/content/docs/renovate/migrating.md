@@ -10,7 +10,7 @@ Translate the options you need by hand using the table below.
 
 `config:recommended`, `:semanticCommits`, `:dependencyDashboard`, `:pinAllExceptPeerDependencies`,
 `helpers:pinGitHubActionDigests` and `docker:pinDigests` mostly describe what
-the Count does without being asked: exact pins (npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and one daily PR moves the lockfiles for releases a range already allows), digest pins for actions and
+the Count does without being asked: exact pins (npm, Bun, Cargo, `pyproject.toml`, Bundler and Composer default to `preserve` instead, and move the lockfile for releases a range already allows), digest pins for actions and
 images, semantic commit prefixes, the dependency dashboard and one PR per
 update, except that a Pkl package
 [shares one](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies)
@@ -58,7 +58,7 @@ differ from Renovate's, such as the 24-hour release-age wait and digest pins.
 | `branchPrefix` | `prs { branch }` |
 | `rebaseWhen` | `prs { rebase = "conflicts" \| "behind" }` |
 | `dependencyDashboard` | `prs { dashboard = false }` turns off the dashboard, which is on by default |
-| `lockFileMaintenance` | on by default as the [`lockfile` update type](/guide/lockfile-maintenance/) |
+| `lockFileMaintenance` | a rule that turns on the [`lockfile` update type](/guide/lockfile-maintenance/) |
 | `postUpdateOptions: ["gomodTidy"]` | nothing: the Count [always tidies](/ecosystems/go/#gosum) |
 | `customManagers` (regex) | `extractors` |
 | `regexManagers` capture `depName` | capture `dependency` |

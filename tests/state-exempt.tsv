@@ -16,7 +16,6 @@ changed-catalogs	which catalogs a pre-write re-read found changed — a fact; a 
 dashboard-age-permits	a granted permit is a fact, not a derivation
 dashboard-receipt	a stored receipt records what a write proved
 inventory-actor	a remembered viewer.login; a wrong entry costs one retry
-last-lockfile-creation	what the last try at creating missing lockfiles came to, for which manifests — a fact
 last-refresh	when the lockfiles were last refreshed, and whether they were current — a fact
 last-run	when the run last ran — a fact
 lookup-hint	a hint only names what to prefetch; a stale one costs a wasted read
