@@ -155,6 +155,8 @@ jobs:
       - if: needs.changes.outputs.rust_lint == 'true'
         uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         # The pinned action has no nonfatal-cache input. This also covers its post step.
+        # isolate-objects-cache stays off: it gives every job a new store path, and
+        # links and build scripts are cached by the paths they name inside it.
         continue-on-error: true
         with:
           backend: github

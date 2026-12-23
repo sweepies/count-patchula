@@ -95,7 +95,8 @@ selects just the owning crate. Unknown paths select the full suite.
 shards. Scheduled runs check the whole workspace.
 
 CI builds with the runner's Clang and the Rust toolchain's LLD, whose links mbx
-can cache. Release builds and local builds use Zig.
+can cache. Those cache keys include paths inside the mbx store, so every job
+keeps its store at the same path. Release builds and local builds use Zig.
 
 The published site follows `main`. Changes on other branches produce a
 Cloudflare preview under a branch-specific alias. See `.github/workflows/docs.yml`.
