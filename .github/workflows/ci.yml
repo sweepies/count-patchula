@@ -159,10 +159,7 @@ jobs:
         with:
           backend: github
           github-cache-mode: objects
-          isolate-objects-cache: true
-          # All target consumers finish before the post step; keep only portable objects.
-          clean-target-before-export: true
-          cache-generation: v6-lint-objects
+          cache-generation: v7-lint-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - if: needs.changes.outputs.lint_all == 'true'
@@ -231,9 +228,7 @@ jobs:
         with:
           backend: github
           github-cache-mode: objects
-          isolate-objects-cache: true
-          clean-target-before-export: true
-          cache-generation: v6-build-objects
+          cache-generation: v7-build-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       # The corpus lookup runs this binary instead of building its own. Artifacts
@@ -296,9 +291,7 @@ jobs:
         with:
           backend: github
           github-cache-mode: objects
-          isolate-objects-cache: true
-          clean-target-before-export: true
-          cache-generation: v6-test-${{ matrix.shard.shard }}-objects
+          cache-generation: v7-test-${{ matrix.shard.shard }}-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - run: mise run test:unit --packages "$PACKAGES"
@@ -339,9 +332,7 @@ jobs:
         with:
           backend: github
           github-cache-mode: objects
-          isolate-objects-cache: true
-          clean-target-before-export: true
-          cache-generation: v6-tools-objects
+          cache-generation: v7-tools-objects
           save-on-pull-request: false
           save-on-workflow-dispatch: true
       - run: mise run test:tools
