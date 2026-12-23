@@ -323,7 +323,7 @@ bound returns to about one poll interval plus the wake delay
 ### Running it
 
 The simulation is excluded from the normal suite and from CI; the rest of
-the suite runs there as usual, the oracle's pure unit tests included, and
+the suite runs there as usual, and
 so do the poller's scenarios (`crates/server/tests/fleet/scenarios.rs`):
 small hand-made worlds on the same upstreams, each pinning the requests a
 poll or a sweep sends, which take turns since each freezes the clock. The

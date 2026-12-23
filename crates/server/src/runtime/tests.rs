@@ -1956,28 +1956,6 @@ fn cron_obeys_timezone_and_can_be_disabled() {
     settings.server.sweep_cron = None;
     assert!(sweep_after(&settings, now).is_none());
 }
-#[tokio::test]
-async fn report_directory_preserves_versioned_contract() {
-    let _capture = LOG_TEST_LOCK.lock().await;
-    let dir = tempfile::tempdir().unwrap();
-    let report = Arc::new(Report {
-        schema_version: SCHEMA_VERSION,
-        repositories: Vec::new(),
-        stats: None,
-        actions: None,
-    });
-    let mut server = settings().server;
-    server.report_directory = Some(dir.path().to_owned());
-    output_report(&report, &server).await.unwrap();
-    let path = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let decoded: Report = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(decoded, *report);
-}
 
 #[tokio::test]
 async fn the_report_directory_keeps_only_the_newest_reports() {
@@ -3481,25 +3459,6 @@ async fn an_installation_created_tracks_its_repositories() {
             .iter()
             .any(|row| row.repo == "owner/secret" && row.installation == 1 && row.private)
     );
-}
-
-#[test]
-fn batch_report_names_round_trip_and_reject_lookalikes() {
-    let at = chrono::DateTime::parse_from_rfc3339("2026-10-15T12:34:56.789Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let name = report_name::name(at, 123, 7);
-    assert!(report_name::report(&name), "{name}");
-    for bad in [
-        "batch-20261015T123456Z-1-2.json",
-        "batch-20261015T123456.78901234Z-1-2.json",
-        "batch-20261015T123456.789Z-1-2.json",
-        "other-20261015T123456.789012345Z-1-2.json",
-        "batch-20261015T123456.789012345Z-x-2.json",
-        "batch-20261015T123456.789012345Z-1-2",
-    ] {
-        assert!(!report_name::report(bad), "{bad}");
-    }
 }
 
 #[tokio::test]

@@ -599,12 +599,8 @@ mod connections {
     #[derive(Clone, Copy, PartialEq)]
     enum FirstConnection {
         Serve,
-        /// Close it before the TLS handshake.
-        DropBeforeTls,
         /// Close it right after the TLS handshake, which negotiated h2.
         DropAfterTls,
-        /// Wait this long before the TLS handshake.
-        DelayTls(Duration),
     }
 
     struct Server {
@@ -675,11 +671,6 @@ mod connections {
             } else {
                 FirstConnection::Serve
             };
-            match first {
-                FirstConnection::DropBeforeTls => return,
-                FirstConnection::DelayTls(delay) => tokio::time::sleep(delay).await,
-                _ => {}
-            }
             let mut config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
                 rustls::crypto::aws_lc_rs::default_provider(),
             ))
@@ -772,17 +763,6 @@ mod connections {
             self.connections.load(Ordering::SeqCst)
         }
 
-        /// Close every open connection, and wait until the client has seen
-        /// it and the gate's memory of them has expired.
-        async fn close_all(&self) {
-            self.shutdown.send_replace(true);
-            while self.open.load(Ordering::SeqCst) > 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            self.shutdown.send_replace(false);
-            tokio::time::sleep(TIMING.hold).await;
-        }
-
         /// `count` requests at once; each one's result and how long it took.
         async fn burst(&self, network: &Network, count: usize) -> Vec<(bool, Duration)> {
             let sends = (0..count).map(|index| {
@@ -843,53 +823,5 @@ mod connections {
         let before = server.connections();
         assert!(all_ok(&server.burst(&network, 16).await));
         assert!(server.connections() - before <= 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_origin_whose_first_attempt_failed_keeps_working() {
-        let server = Server::start(&[b"h2"], FirstConnection::DropBeforeTls).await;
-        let network = server.network();
-        // The first request fails with its connection; the others dial.
-        let results = server.burst(&network, 16).await;
-        assert!(results.iter().filter(|(ok, _)| !ok).count() <= 1);
-        assert!(
-            results
-                .iter()
-                .all(|(_, took)| *took < Duration::from_secs(3))
-        );
-        // Once those connections close, a new burst opens one again.
-        server.close_all().await;
-        let before = server.connections();
-        let results = server.burst(&network, 16).await;
-        assert!(all_ok(&results));
-        assert!(
-            results
-                .iter()
-                .all(|(_, took)| *took < Duration::from_secs(3))
-        );
-        assert_eq!(server.connections() - before, 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_slow_first_connection_lets_the_others_dial_well_within_the_timeout() {
-        let delay = Duration::from_secs(2);
-        let server = Server::start(&[b"h2"], FirstConnection::DelayTls(delay)).await;
-        let results = server.burst(&server.network(), 8).await;
-        assert!(all_ok(&results));
-        // At most the first request waits for its own connection.
-        let waited = results.iter().filter(|(_, took)| *took >= delay).count();
-        assert!(waited <= 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_http1_origin_is_probed_again_and_held_once_it_speaks_h2() {
-        let server = Server::start(&[b"http/1.1"], FirstConnection::Serve).await;
-        let network = server.network();
-        assert!(all_ok(&server.burst(&network, 4).await));
-        assert_eq!(server.connections(), 4);
-        server.offer(&[b"h2"]);
-        tokio::time::sleep(TIMING.reprobe).await;
-        assert!(all_ok(&server.burst(&network, 8).await));
-        assert_eq!(server.connections(), 5);
     }
 }

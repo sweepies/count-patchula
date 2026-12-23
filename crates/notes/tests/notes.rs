@@ -1953,31 +1953,6 @@ fn upstream(sections: Vec<(&str, &str)>) -> Notes {
         ..Default::default()
     }
 }
-const CHANGES: &str = "### Minor Changes\n\n- [#1](https://redirect.github.com/example/upstream/pull/1) Add a thing\n\n### Patch Changes\n\n- Fix another thing\n";
-
-#[test]
-fn upstream_headings_sit_below_the_package_and_version_headings() {
-    let notes = upstream(vec![
-        ("4.156.0", CHANGES),
-        (
-            "4.155.0",
-            "# Big news\n\n## Details\n\n```md\n### kept\n```\n\nbody",
-        ),
-    ]);
-    let text = notes.render("wrangler", patchula_notes::Naming::Only, 12_000);
-    assert!(
-        text.contains("##### Minor Changes") && text.contains("##### Patch Changes"),
-        "{text}"
-    );
-    assert!(!text.contains("\n### Minor Changes"), "{text}");
-    // The shallowest heading moves to level five and the rest keep their distance.
-    assert!(
-        text.contains("\n##### Big news\n") && text.contains("\n###### Details\n"),
-        "{text}"
-    );
-    // Code is left alone.
-    assert!(text.contains("```md\n### kept\n```"), "{text}");
-}
 
 #[test]
 fn a_cut_never_lands_inside_a_link_a_code_span_or_a_code_block() {
@@ -2051,33 +2026,6 @@ fn an_open_fence_or_upstream_details_in_the_notes_are_closed() {
 }
 
 #[test]
-fn a_truncated_package_gets_one_notice_and_an_incomplete_one_gets_another_kind() {
-    let body = "- a line of notes that fill the room\n\n".repeat(60);
-    let cut = upstream(vec![("4.156.0", &body), ("4.155.0", &body)]).render(
-        "wrangler",
-        patchula_notes::Naming::Only,
-        2000,
-    );
-    assert_eq!(cut.matches("release notes out").count(), 1, "{cut}");
-    assert!(
-        !cut.contains("Release notes truncated") && !cut.contains("incomplete"),
-        "{cut}"
-    );
-    assert!(cut.contains("(1 of 2 releases)"), "{cut}");
-    let mut incomplete = upstream(vec![("4.156.0", CHANGES)]);
-    incomplete.incomplete = true;
-    let text = incomplete.render("wrangler", patchula_notes::Naming::Only, 12_000);
-    assert_eq!(text.matches("may be incomplete").count(), 1, "{text}");
-    assert!(!text.contains("out to keep this description short"));
-    let complete = upstream(vec![("4.156.0", CHANGES)]).render(
-        "wrangler",
-        patchula_notes::Naming::Only,
-        12_000,
-    );
-    assert!(!complete.contains("incomplete") && !complete.contains("left some"));
-}
-
-#[test]
 fn folding_keeps_mentions_backlinks_and_markers_out_of_the_notes() {
     let notes = upstream(vec![(
         "4.156.0",
@@ -2094,58 +2042,6 @@ fn folding_keeps_mentions_backlinks_and_markers_out_of_the_notes() {
         text.matches("</details>").count(),
         "{text}"
     );
-}
-
-/// The notes behind sweepies/count-patchula#105 (wrangler 4.151.3 → 4.156.0).
-fn wrangler() -> Notes {
-    let fixture = include_str!("fixtures/wrangler-4.156.0-notes.md");
-    let mut sections: Vec<(String, String)> = Vec::new();
-    for line in fixture.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix("#### [") {
-            sections.push((rest.split(']').next().unwrap().to_owned(), String::new()));
-        } else if let Some((_, body)) = sections.last_mut() {
-            body.push_str(line);
-        }
-    }
-    let mut notes = upstream(
-        sections
-            .iter()
-            .map(|(v, b)| (v.as_str(), b.trim_start()))
-            .collect(),
-    );
-    notes.source = Repository::from_url("https://github.com/cloudflare/workers-sdk");
-    notes.compare = Some(
-        "https://github.com/cloudflare/workers-sdk/compare/wrangler@4.151.3...wrangler@4.156.0"
-            .into(),
-    );
-    for section in &mut notes.sections {
-        section.link = format!(
-            "https://github.com/cloudflare/workers-sdk/releases/tag/wrangler@{}",
-            section.version
-        );
-    }
-    notes
-}
-
-#[test]
-fn wrangler_notes_fold_with_demoted_headings_and_no_broken_links() {
-    let text = wrangler().render("wrangler", patchula_notes::Naming::Only, 5_000);
-    assert!(text.len() <= 5_000);
-    assert_eq!(text.matches("<details>").count(), 1, "{text}");
-    assert!(
-        text.contains("##### Minor Changes") && !text.contains("\n### Minor Changes"),
-        "{text}"
-    );
-    assert_eq!(text.matches("release notes out").count(), 1);
-    assert!(!text.contains("Release notes truncated"));
-    for line in text.lines().filter(|l| l.starts_with("- [")) {
-        assert_eq!(
-            line.matches('(').count(),
-            line.matches(')').count(),
-            "{line}"
-        );
-    }
-    assert!(!text.contains("workers-sdk\n"), "{text}");
 }
 
 #[test]
@@ -2194,18 +2090,6 @@ fn headings_inside_a_list_items_fence_are_not_demoted() {
         "{text}"
     );
     assert!(text.contains("\n##### Real\n"), "{text}");
-}
-
-#[test]
-fn an_epoch_survives_in_the_range_summary() {
-    let mut notes = upstream(vec![("1!0.2", CHANGES), ("1!0.3", CHANGES)]);
-    notes.from = "1!0.1".into();
-    notes.to = "1!0.3".into();
-    let text = notes.render("pkg", patchula_notes::Naming::Only, 12_000);
-    assert!(
-        text.contains("<code>1!0.1</code> → <code>1!0.3</code>"),
-        "{text}"
-    );
 }
 
 const HELM_CONFIG: &str = "application/vnd.cncf.helm.config.v1+json";

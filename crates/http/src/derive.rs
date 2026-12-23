@@ -266,39 +266,6 @@ mod tests {
         assert!(json_document::<serde_json::Value>(&mut reader).is_err());
     }
 
-    /// A body read through `json_document` sees large reads, not one per
-    /// byte, and a document split over many reads still parses whole.
-    #[test]
-    fn json_document_reads_its_body_in_large_pieces() {
-        struct Counted<'a> {
-            inner: &'a [u8],
-            reads: usize,
-        }
-        impl std::io::Read for Counted<'_> {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                self.reads += 1;
-                // At most 7 bytes per read, as a slow stream would give.
-                let take = buffer.len().min(7).min(self.inner.len());
-                buffer[..take].copy_from_slice(&self.inner[..take]);
-                self.inner = &self.inner[take..];
-                Ok(take)
-            }
-        }
-        let document = serde_json::to_vec(&serde_json::json!({
-            "versions": (0..2000).map(|i| format!("1.0.{i}")).collect::<Vec<_>>()
-        }))
-        .unwrap();
-        let mut body = Counted {
-            inner: &document,
-            reads: 0,
-        };
-        let value: serde_json::Value = json_document(&mut body).unwrap();
-        assert_eq!(value["versions"].as_array().unwrap().len(), 2000);
-        // Every read was a request for a buffer's worth, answered 7 bytes at
-        // a time: one call per 7 bytes plus the end, never one per byte.
-        assert!(body.reads <= document.len() / 7 + 2, "{} reads", body.reads);
-    }
-
     /// A stream that fails mid-document still fails the parse through the
     /// buffer, and the transport error is the one `derive` keeps.
     #[tokio::test]

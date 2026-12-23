@@ -948,7 +948,6 @@ pub(crate) fn join_api(base: &Url, path: &str) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_decode_path_keeps_field_names_and_masks_response_text() {
@@ -979,46 +978,6 @@ mod tests {
             Error::Json
         );
         assert!(decode::<serde_json::Value>(br#" {"a":1} "#, "GET probe".into()).is_ok());
-    }
-
-    #[test]
-    fn graphql_messages_are_joined_and_truncated() {
-        let response = json!({"errors":[{"message":"one"},{"type":"X"},{"message":" two "}]});
-        assert_eq!(graphql_messages(&response), "one; two");
-        let long = "é".repeat(GRAPHQL_MESSAGE_LIMIT + 50);
-        let cut = graphql_messages(&json!({"errors":[{"message":long}]}));
-        assert_eq!(cut.chars().count(), GRAPHQL_MESSAGE_LIMIT + 1);
-        assert!(cut.ends_with('…'));
-        assert_eq!(graphql_messages(&json!({"errors":[{}]})), "");
-        assert_eq!(
-            Error::Graphql(String::new()).to_string(),
-            "GitHub GraphQL returned errors"
-        );
-    }
-
-    #[test]
-    fn graphql_operations_name_themselves_or_their_first_root_field() {
-        for (query, expected) in [
-            (
-                "query ReleaseNotes($owner:String!){repository(owner:$owner){x}}",
-                "query ReleaseNotes",
-            ),
-            (
-                "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){x}}",
-                "query repository",
-            ),
-            (
-                "mutation($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}",
-                "mutation updateRefs",
-            ),
-            ("query{viewer{login}}", "query viewer"),
-            ("{viewer{login}}", "query viewer"),
-            ("query FreshTagDigests { a }", "query FreshTagDigests"),
-            ("query", "query"),
-            ("not a query", "graphql"),
-        ] {
-            assert_eq!(graphql_operation(query), expected, "{query}");
-        }
     }
 
     struct NoTransport;

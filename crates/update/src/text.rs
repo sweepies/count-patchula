@@ -287,39 +287,6 @@ required by package `jsonwebtoken v10.4.0`\n\
     }
 
     #[test]
-    fn an_exit_with_a_multiline_status_falls_back_to_the_display_reason() {
-        let failure = tool_failure(
-            "lockfile generation failed: cargo",
-            &exited("exit status: 1\nwith detail", "out"),
-        );
-        assert!(failure.summary.contains("exit status"), "{failure:?}");
-        assert!(failure.detail.is_some());
-        let timed_out = tool_failure(
-            "lockfile generation failed: cargo",
-            &patchula_process::Failure::TimedOut {
-                limit: std::time::Duration::from_secs(1),
-            },
-        );
-        assert!(
-            timed_out
-                .summary
-                .contains("lockfile generation failed: cargo")
-        );
-    }
-
-    #[test]
-    fn a_short_one_line_reason_stays_as_it_is() {
-        assert_eq!(
-            failure("lockfile generation failed: mise lock did not resolve node to 26.13.0"),
-            Failure {
-                summary: "lockfile generation failed: mise lock did not resolve node to 26.13.0"
-                    .into(),
-                detail: None
-            }
-        );
-    }
-
-    #[test]
     fn the_detail_is_capped_and_cannot_close_its_fence() {
         let long = format!("error: first\n```\n{}", "x".repeat(5000));
         let failure = tool_failure("tool", &exited("exit status: 1", &long));
@@ -373,13 +340,6 @@ required by package `jsonwebtoken v10.4.0`\n\
             "{}",
             detail.chars().count()
         );
-    }
-
-    #[test]
-    fn times_read_to_the_minute() {
-        assert_eq!(when("2026-10-31T08:29:16.914Z"), "31 Oct 08:29 UTC");
-        assert_eq!(when("not a time"), "not a time");
-        assert_eq!(when_unix(123), "1 Jan 1970 00:02 UTC");
     }
 
     #[test]

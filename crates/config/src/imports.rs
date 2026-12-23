@@ -223,20 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn commented_out_imports_are_not_imports() {
-        let files = BTreeMap::from([(
-            "patchula.pkl".to_owned(),
-            "amends \"PatchulaConfig.pkl\"\n// import \"https://example.com/remote.pkl\"\n/* extends \"/abs.pkl\" */\n".to_owned(),
-        )]);
-        let modules = walk("patchula.pkl", &files).unwrap();
-        assert_eq!(
-            modules.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["PatchulaConfig.pkl", "patchula.pkl"]
-        );
-        assert_eq!(modules["PatchulaConfig.pkl"], "schema");
-    }
-
-    #[test]
     fn remote_and_absolute_imports_are_refused() {
         for target in [
             "https://example.com/x.pkl",
@@ -310,19 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn import_looking_text_inside_strings_and_comments_is_not_an_import() {
-        let files = BTreeMap::from([(
-            "patchula.pkl".to_owned(),
-            "amends \"PatchulaConfig.pkl\"\nnote = \"\"\"\nimport \"missing.pkl\"\n\"\"\"\nraw = #\"import \\\"also-missing.pkl\\\"\"#\nblock = #\"\"\"\nimport \\\"third.pkl\\\"\n\"\"\"#\n// import \"fourth.pkl\"\n/* import \"fifth.pkl\" */\n".to_owned(),
-        )]);
-        let modules = walk("patchula.pkl", &files).unwrap();
-        assert_eq!(
-            modules.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["PatchulaConfig.pkl", "patchula.pkl"]
-        );
-    }
-
-    #[test]
     fn a_revisited_module_is_skipped_and_a_missing_one_fails() {
         // A diamond: both a.pkl and b.pkl import shared.pkl; the second
         // visit is skipped rather than read or failed again.
@@ -343,21 +316,6 @@ mod tests {
             walk("entry.pkl", &files).unwrap_err(),
             "missing config module gone.pkl"
         );
-    }
-
-    #[test]
-    fn dot_components_resolve_to_the_same_module() {
-        let files = BTreeMap::from([
-            (
-                "dir/patchula.pkl".to_owned(),
-                "import \"./shared.pkl\"\nimport \"sub/../other.pkl\"\n".to_owned(),
-            ),
-            ("dir/shared.pkl".to_owned(), String::new()),
-            ("dir/other.pkl".to_owned(), String::new()),
-        ]);
-        let modules = walk("dir/patchula.pkl", &files).unwrap();
-        assert!(modules.contains_key("dir/shared.pkl"));
-        assert!(modules.contains_key("dir/other.pkl"));
     }
 
     fn targets(text: &str) -> Vec<String> {

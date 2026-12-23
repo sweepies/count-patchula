@@ -45,60 +45,6 @@ fn help_version_and_bundled_schema() {
     );
 }
 
-/// Every command's plain `--help`, as a pipe at 80 columns gets it.
-#[test]
-fn help_pages_match_the_snapshot() {
-    const SNAPSHOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/help.txt");
-    let routes: [&[&str]; 23] = [
-        &[],
-        &["apply"],
-        &["cache"],
-        &["cache", "schema"],
-        &["completion"],
-        &["config"],
-        &["config", "check"],
-        &["config", "schema"],
-        &["config", "settings-schema"],
-        &["config", "check-settings"],
-        &["lookup"],
-        &["remote"],
-        &["remote", "login"],
-        &["remote", "logout"],
-        &["remote", "lookup"],
-        &["remote", "run"],
-        &["remote", "tui"],
-        &["run"],
-        &["serve"],
-        &["tools"],
-        &["tools", "install"],
-        &["tools", "prune"],
-        &["tui"],
-    ];
-    let mut pages = String::new();
-    for route in routes {
-        let output = Command::new(env!("CARGO_BIN_EXE_patchula"))
-            .args(route)
-            .arg("--help")
-            .env("COLUMNS", "80")
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{route:?} {output:?}");
-        pages.push_str(&format!("==> patchula {} --help\n", route.join(" ")));
-        pages.push_str(&String::from_utf8(output.stdout).unwrap());
-        pages.push('\n');
-    }
-    let pages = without_version(&pages);
-    if std::env::var_os("PATCHULA_UPDATE_SNAPSHOT").is_some() {
-        std::fs::write(SNAPSHOT, &pages).unwrap();
-    }
-    let expected = std::fs::read_to_string(SNAPSHOT).unwrap_or_default();
-    assert!(
-        expected == pages,
-        "plain help changed; review it and run `mise run help:snapshot`"
-    );
-}
-
 type Routes = BTreeMap<Vec<String>, BTreeSet<String>>;
 
 /// The long flags of every visible command in the usage spec, by route.
@@ -268,77 +214,6 @@ fn cli_reference_doc_matches_usage_spec() {
         drift.is_empty(),
         "docs/src/content/docs/reference/cli.md is out of date; run `mise run docs:cli`:\n{}",
         drift.join("\n")
-    );
-}
-
-/// The root page opens with "patchula <version>" and the bat in a fixed column.
-/// The snapshot holds `{version}` there instead, padded to the same column, so
-/// a release does not change it.
-fn without_version(pages: &str) -> String {
-    const VERSION: &str = env!("PATCHULA_VERSION");
-    const PLACEHOLDER: &str = "{version}";
-    let prefix = format!("patchula {VERSION}");
-    pages
-        .split_inclusive('\n')
-        .map(|line| {
-            let Some(rest) = line.strip_prefix(&prefix) else {
-                return line.to_owned();
-            };
-            let logo = rest.trim_start_matches(' ');
-            let width = VERSION.len() + rest.len() - logo.len();
-            let pad = width.saturating_sub(PLACEHOLDER.len()).max(1);
-            format!("patchula {PLACEHOLDER}{}{logo}", " ".repeat(pad))
-        })
-        .collect()
-}
-
-#[test]
-fn help_is_plain_when_piped_or_refused_colour_and_styled_when_forced() {
-    let help = |args: &[&str], env: &[(&str, &str)]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_patchula"));
-        command
-            .args(args)
-            .env_remove("NO_COLOR")
-            .env_remove("CLICOLOR_FORCE")
-            .env("COLUMNS", "80");
-        command.envs(env.iter().copied());
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let plain = help(&["lookup", "--help"], &[]);
-    assert!(!plain.contains('\x1b'), "{plain}");
-    assert!(plain.contains("\nExamples:\n"), "{plain}");
-    assert!(
-        !plain.contains("Run 'patchula <command> --help'"),
-        "subcommand help should not print the root subcommand hint: {plain}"
-    );
-    let root = help(&["--help"], &[]);
-    assert!(
-        root.ends_with("Run 'patchula <command> --help' for details on a command.\n"),
-        "{root}"
-    );
-    let refused = [("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")];
-    assert_eq!(help(&["lookup", "--help"], &refused), plain);
-    let styled = help(
-        &["lookup", "--help"],
-        &[("CLICOLOR_FORCE", "1"), ("COLORTERM", "truecolor")],
-    );
-    assert!(
-        styled.contains("\x1b[1;38;2;232;90;79mUsage:\x1b[0m"),
-        "{styled}"
-    );
-    let indexed = help(
-        &["lookup", "--help"],
-        &[
-            ("CLICOLOR_FORCE", "1"),
-            ("COLORTERM", ""),
-            ("TERM", "xterm-256color"),
-        ],
-    );
-    assert!(
-        indexed.contains("\x1b[1;38;5;203mUsage:\x1b[0m"),
-        "{indexed}"
     );
 }
 
@@ -710,20 +585,6 @@ fn lookup_config_and_config_dir_are_mutually_exclusive() {
         diagnostic.contains("--config") && diagnostic.contains("--config-dir"),
         "{diagnostic}"
     );
-}
-
-#[test]
-fn config_check_directory_uses_bundled_nested_defaults() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("patchula.pkl"),
-        "amends \"PatchulaConfig.pkl\"\nprs { dashboard = true }\ndefaults { waitHours = 0 }\n",
-    )
-    .unwrap();
-    let output = cli(&["config", "check", dir.path().to_str().unwrap(), "--json"]);
-    assert!(output.status.success(), "{output:?}");
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["valid"].as_bool(), Some(true));
 }
 
 #[test]

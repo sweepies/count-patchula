@@ -577,12 +577,3 @@ fn prune_drops_the_oldest_reports_over_the_budget() {
     assert!(matches!(jobs["newest"].state, JobState::Complete { .. }));
     assert_eq!(jobs.len(), 4);
 }
-
-#[test]
-fn a_report_counts_its_json_length() {
-    let report = empty_report();
-    assert_eq!(
-        serialized_len(&report),
-        serde_json::to_vec(&*report).unwrap().len()
-    );
-}

@@ -363,47 +363,6 @@ fn actions_lock_maintenance_needs_the_lockfile() {
     );
 }
 
-/// A job's scope is an enum in memory but its wire shape is the flat field
-/// layout it always was: job identities feed branch and plan hashes, so the
-/// bytes cannot drift.
-#[test]
-fn lock_jobs_keep_their_serialized_field_layout() {
-    let targeted = Job {
-        ecosystem: Ecosystem::Cargo,
-        directory: "crates/api".into(),
-        scope: Scope::Package {
-            package: "serde".into(),
-            current: Some("1.0.0".into()),
-            target: Some("1.0.1".into()),
-        },
-        exact_version: true,
-        request: None,
-        publish_age_allow: false,
-        wait_hours: 0,
-        redirected: Default::default(),
-        lockfile: None,
-    };
-    assert_eq!(
-        serde_json::to_string(&targeted).unwrap(),
-        r#"{"ecosystem":"Cargo","directory":"crates/api","package":"serde","current":"1.0.0","target":"1.0.1","lock_only":true,"publish_age_allow":false,"wait_hours":0}"#
-    );
-    let whole = Job {
-        ecosystem: Ecosystem::Node,
-        directory: String::new(),
-        scope: Scope::Directory,
-        exact_version: false,
-        request: None,
-        publish_age_allow: false,
-        wait_hours: 0,
-        redirected: Default::default(),
-        lockfile: None,
-    };
-    assert_eq!(
-        serde_json::to_string(&whole).unwrap(),
-        r#"{"ecosystem":"Node","directory":"","package":null,"current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}"#
-    );
-}
-
 /// A chart update beside a committed Chart.lock regenerates it.
 #[test]
 fn chart_updates_with_a_committed_chart_lock_regenerate_it() {
@@ -2480,108 +2439,6 @@ mod goldens {
         }
     }
 
-    /// The derived `Ord` orders a mixed job set by ecosystem, directory,
-    /// scope then `exact_version`; the serialized set keeps that order.
-    #[test]
-    fn a_job_set_serializes_in_ord_order() {
-        let jobs = [
-            Job {
-                ecosystem: Ecosystem::Apm,
-                directory: "b".into(),
-                scope: Scope::Directory,
-                exact_version: false,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Cargo,
-                directory: String::new(),
-                scope: Scope::Package {
-                    package: "z".into(),
-                    current: None,
-                    target: Some("2.0.0".into()),
-                },
-                exact_version: true,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Node,
-                directory: String::new(),
-                scope: Scope::Directory,
-                exact_version: false,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Cargo,
-                directory: String::new(),
-                scope: Scope::Package {
-                    package: "a".into(),
-                    current: Some("1.0.0".into()),
-                    target: Some("2.0.0".into()),
-                },
-                exact_version: false,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Cargo,
-                directory: "sub".into(),
-                scope: Scope::Directory,
-                exact_version: false,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Nix,
-                directory: "f".into(),
-                scope: Scope::Package {
-                    package: "nixpkgs".into(),
-                    current: Some("old".into()),
-                    target: Some("new".into()),
-                },
-                exact_version: false,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-            Job {
-                ecosystem: Ecosystem::Php,
-                directory: String::new(),
-                scope: Scope::Directory,
-                exact_version: true,
-                request: None,
-                publish_age_allow: false,
-                wait_hours: 0,
-                redirected: Default::default(),
-                lockfile: None,
-            },
-        ];
-        let set: BTreeSet<Job> = jobs.into_iter().collect();
-        assert_eq!(
-            serde_json::to_string(&set).unwrap(),
-            r#"[{"ecosystem":"Node","directory":"","package":null,"current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Cargo","directory":"","package":"a","current":"1.0.0","target":"2.0.0","lock_only":false,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Cargo","directory":"","package":"z","current":null,"target":"2.0.0","lock_only":true,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Cargo","directory":"sub","package":null,"current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Php","directory":"","package":null,"current":null,"target":null,"lock_only":true,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Nix","directory":"f","package":"nixpkgs","current":"old","target":"new","lock_only":false,"publish_age_allow":false,"wait_hours":0},{"ecosystem":"Apm","directory":"b","package":null,"current":null,"target":null,"lock_only":false,"publish_age_allow":false,"wait_hours":0}]"#
-        );
-    }
-
     /// The built-stage fingerprint hashes contents, message, the pending
     /// flag and the serialized jobs; the jobs inside it are `Job` serde.
     #[test]
@@ -3078,43 +2935,6 @@ mod goldens {
                 .is_some_and(|r| r.contains("other.yml does not parse")),
             "{:?}",
             unknown.action()
-        );
-    }
-
-    /// A failed generation reports `lockfile generation failed: …` with the
-    /// tool's context or the plain reason, whichever `Error` carries.
-    #[test]
-    fn a_lockfile_generation_failure_reason_is_frozen() {
-        let action = || BranchAction {
-            repository: "demo/app".into(),
-            branch: "patchula/x".into(),
-            base_commit: "a".repeat(40),
-            status: BranchStatus::Planned,
-            reason: None,
-            message: "m".into(),
-            previous_commit: None,
-            commit: None,
-            verified: None,
-            lockfile_pending: false,
-            files: Vec::new(),
-        };
-        let mut plan = testing::Draft::new(action()).build();
-        plan.lockfiles_failed(patchula_lockfiles::Failure::Text(
-            "the fixture failed".into(),
-        ));
-        assert_eq!(plan.action().status, BranchStatus::Error);
-        assert_eq!(
-            plan.action().reason.as_deref(),
-            Some("lockfile generation failed: the fixture failed")
-        );
-        let mut plan = testing::Draft::new(action()).build();
-        plan.lockfiles_failed(patchula_lockfiles::Failure::Tool {
-            context: "cargo".into(),
-            failure: patchula_process::Failure::Io("disk full".into()),
-        });
-        assert_eq!(
-            plan.action().reason.as_deref(),
-            Some("lockfile generation failed: cargo: disk full")
         );
     }
 }

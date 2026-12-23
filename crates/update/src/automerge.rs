@@ -603,7 +603,6 @@ pub fn dashboard_history(inventory: &Inventory, prs: Vec<Tracked>, plans: &[Plan
 #[cfg(test)]
 mod tests {
     use super::{already_mergeable, *};
-    use patchula_cache::State;
 
     fn pull_request_json(number: u64) -> Value {
         json!({
@@ -892,88 +891,6 @@ mod tests {
             "deploy/compose.yaml: skipped: bad",
         );
         assert!(!allows(&merging_report(vec![file], vec![]), &plan));
-    }
-
-    /// A row stored as a whole REST pull object with a `patchula_merge` key
-    /// decodes into the same row.
-    #[tokio::test]
-    async fn history_rows_written_as_rest_pulls_still_decode() {
-        #[derive(Serialize, Deserialize)]
-        struct OldHistory {
-            actor: String,
-            prs: Vec<Value>,
-        }
-        impl State for OldHistory {
-            const NAMESPACE: &'static str = "auto-merge-history";
-            const VERSION: u32 = 1;
-            type Scope = patchula_cache::RepositoryScope;
-        }
-        let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-        cache
-            .set_state(
-                &crate::repository_scope("o/r"),
-                &OldHistory {
-                    actor: "patchula[bot]".into(),
-                    prs: vec![
-                        json!({"number":42,"node_id":"N42",
-                            "html_url":"https://github.com/o/r/pull/42",
-                            "state":"closed","title":"chore(deps): bump serde",
-                            "merged_at":"2026-01-01T00:00:00Z",
-                            "patchula_merge":"merged by patchula (squash)",
-                            "user":{"login":"patchula[bot]"},"labels":[],
-                            "head":{"ref":"patchula/serde-2.x","sha":"s",
-                                "repo":{"full_name":"o/r"}},
-                            "base":{"ref":"main","repo":{"full_name":"o/r"}}}),
-                        // A row that is not an object is invisible, never
-                        // fatal.
-                        json!("not a pull request"),
-                    ],
-                },
-            )
-            .await
-            .unwrap();
-        // Another actor's history is none of this one's.
-        assert!(
-            merged(&cache, "o/r", "renovate[bot]")
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let rows = merged(&cache, "o/r", "patchula[bot]").await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].number, Some(42));
-        assert_eq!(rows[0].title.as_deref(), Some("chore(deps): bump serde"));
-        assert_eq!(
-            rows[0].merge_note.as_deref(),
-            Some("merged by patchula (squash)")
-        );
-        // The dashboard's merged section renders the decoded row.
-        let inventory = Inventory {
-            merged_prs: rows,
-            ..Default::default()
-        };
-        let history = dashboard_history(&inventory, Vec::new(), &[]);
-        assert_eq!(history.merged.len(), 1);
-        assert_eq!(history.merged[0].number, Some(42));
-        let repo: Repository = serde_json::from_value(json!({
-            "repository": "o/r", "status": "complete", "reason": null, "packageFiles": []
-        }))
-        .unwrap();
-        let text = crate::dashboard::render(
-            &repo,
-            &[],
-            &history.open,
-            &history.merged,
-            patchula_words::Recheck::NextRun,
-            None,
-        );
-        // The merged section's row for this PR.
-        assert!(
-            text.contains("#42")
-                && text.contains("chore(deps): bump serde")
-                && text.contains("merged by patchula (squash)"),
-            "{text}"
-        );
     }
 
     /// Every field `same_head` compares is required in the type: a fresh

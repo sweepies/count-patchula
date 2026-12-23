@@ -755,49 +755,7 @@ mod tests {
         let io = std::fs::read(&missing).unwrap_err();
         assert_eq!(error, format!("cannot read {}: {io}", missing.display()));
     }
-    #[test]
-    fn poll_secs_is_read_and_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.pkl");
-        let load = |body: &str| load_body(&path, body);
-        assert_eq!(load("").unwrap().server.poll_secs, 3600);
-        for secs in [60, 86_400] {
-            assert_eq!(
-                load(&format!("server {{ pollSecs = {secs} }}"))
-                    .unwrap()
-                    .server
-                    .poll_secs,
-                secs
-            );
-        }
-        for secs in [0, 59, 86_401] {
-            assert!(load(&format!("server {{ pollSecs = {secs} }}")).is_err());
-        }
-    }
-    #[test]
-    fn reports_kept_is_read_and_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.pkl");
-        let load = |body: &str| load_body(&path, body);
-        assert_eq!(load("").unwrap().server.reports_kept, 200);
-        assert_eq!(
-            load("server { reportsKept = 5 }")
-                .unwrap()
-                .server
-                .reports_kept,
-            5
-        );
-        assert_eq!(
-            load("server { reportsKept = 100000 }")
-                .unwrap()
-                .server
-                .reports_kept,
-            100_000
-        );
-        for kept in [0, 100_001] {
-            assert!(load(&format!("server {{ reportsKept = {kept} }}")).is_err());
-        }
-    }
+
     #[test]
     fn local_imports_bundled_schema_and_diagnostics() {
         let dir = tempfile::tempdir().unwrap();

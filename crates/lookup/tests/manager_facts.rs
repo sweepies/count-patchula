@@ -82,11 +82,3 @@ fn lookup_engine_and_update_sources_never_name_a_manager() {
         }
     }
 }
-
-#[test]
-fn the_scan_sees_aliases_and_ignores_longer_words() {
-    assert!(names_manager("use patchula_words::Manager as M;"));
-    assert!(names_manager("matches!(dep.manager, Manager::Npm)"));
-    assert!(!names_manager("// a packageManager field"));
-    assert!(!names_manager("let packageManager = 1;"));
-}

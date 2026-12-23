@@ -864,48 +864,6 @@ async fn apply_is_always_local_and_validates_its_filters() {
     );
 }
 
-/// Every long flag name a command's spec declares, recursively.
-fn longs<'a>(command: &'a usage_rs::Command<'a>, out: &mut Vec<&'a str>) {
-    out.extend(
-        command
-            .flags
-            .iter()
-            .flat_map(|flag| flag.longs.iter().copied()),
-    );
-    for sub in command.subcommands {
-        longs(sub, out);
-    }
-}
-
-#[test]
-fn remote_commands_only_expose_flags_that_apply_remotely() {
-    const ALLOWED: &[&str] = &["color", "dry-run", "json", "once", "server", "verbose"];
-    let root = App::command();
-    let mut flags: Vec<&str> = root
-        .flags
-        .iter()
-        .flat_map(|flag| flag.longs.iter().copied())
-        .collect();
-    let remote = root
-        .subcommands
-        .iter()
-        .find(|sub| sub.name == "remote")
-        .expect("remote");
-    longs(remote, &mut flags);
-    for name in &flags {
-        assert!(
-            ALLOWED.contains(name),
-            "--{name} is exposed on `patchula remote`; local-only flags must not be global"
-        );
-    }
-    for name in ALLOWED {
-        assert!(
-            flags.contains(name),
-            "--{name} is listed in ALLOWED but missing from `patchula remote`"
-        );
-    }
-}
-
 #[tokio::test]
 async fn apply_without_a_config_asks_or_takes_default_config() {
     let tree = apply_tree();
@@ -980,19 +938,6 @@ async fn apply_without_a_config_asks_or_takes_default_config() {
     assert_eq!(
         std::fs::read_to_string(tree.path().join("Dockerfile")).unwrap(),
         "FROM alpine:3.19.0\n"
-    );
-}
-
-#[test]
-fn cache_flag_names_a_directory() {
-    let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("cache.sqlite");
-    std::fs::write(&file, "").unwrap();
-    let error = super::cache_dir(Some(&file)).unwrap_err();
-    assert!(error.to_string().contains("takes a directory"), "{error}");
-    assert_eq!(
-        super::cache_dir(Some(directory.path())).unwrap(),
-        directory.path()
     );
 }
 

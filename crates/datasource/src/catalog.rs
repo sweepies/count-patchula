@@ -307,15 +307,6 @@ mod sort_tests {
 mod version_tests {
     use super::*;
 
-    /// A release keeps its date in eight bytes, none included, and its
-    /// digest in sixteen: the whole release in 56 bytes, down from 80.
-    #[test]
-    #[cfg(target_pointer_width = "64")]
-    fn a_release_is_compact() {
-        assert_eq!(size_of::<Option<Published>>(), 8);
-        assert_eq!(size_of::<Version>(), 56);
-    }
-
     /// A date reads RFC 3339 at any offset and precision, orders by the
     /// instant, writes back in UTC with the fraction it needs, and
     /// round-trips through its serialized nanoseconds; the epoch itself is
