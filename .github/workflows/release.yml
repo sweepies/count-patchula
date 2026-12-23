@@ -99,7 +99,8 @@ jobs:
 
   # Intel Macs are not supported. A pull request only builds the Linux archives.
   build-macos:
-    name: Build (${{ matrix.platform }})
+    # Spelled out: a skipped job's name keeps its expressions unexpanded.
+    name: Build (darwin-arm64)
     if: github.event_name == 'push'
     strategy:
       matrix:
@@ -142,7 +143,7 @@ jobs:
         run: mise run release:smoke "$PLATFORM"
 
   smoke-macos:
-    name: Smoke test (${{ matrix.platform }})
+    name: Smoke test (darwin-arm64)
     needs: build-macos
     strategy:
       matrix:
