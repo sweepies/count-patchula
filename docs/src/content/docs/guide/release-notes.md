@@ -81,7 +81,7 @@ version at a time, at most 32 per range; an `index.yaml` holds every version
 already.
 
 Without the annotation, the notes come from the repository the chart's
-`sources` names, as for any other package. That is often the packaged
+`sources` or `home` names, as for any other package. That is often the packaged
 application's repository rather than the chart's, so these PRs say where the
 notes came from. A changelog packaged inside the chart is not read.
 
