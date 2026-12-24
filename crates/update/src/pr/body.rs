@@ -68,7 +68,7 @@ const TARGETS_CAP: usize = 12_000;
 const LINK: usize = 512;
 /// The salt in the content hash. Changing how a body renders changes it, so
 /// every open PR is rewritten once into the new layout and reused after.
-const RENDER: &str = "notes-render-v8";
+const RENDER: &str = "notes-render-v7";
 /// The line between his sections and the controls: who opened the PR, with
 /// the avatar pinned to the running release like the rebasing banner.
 const FOOTER: &str = concat!(
