@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="In the Action workflow: pin the latest release for the dry run, write that release's config schema beside the stand-in config, and hand its version to the action step through GITHUB_OUTPUT"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 
 # The action runs a released Count, which can predate this checkout's schema,
 # so the stand-in config must amend the release's own schema.

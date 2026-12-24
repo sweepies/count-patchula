@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="In a GitHub Actions job: log in to OpenBao with the job's OIDC token under a jwt/ role and export leased credentials to later steps through GITHUB_ENV. --revoke revokes a leased App token and the OpenBao session, which also revokes every lease it holds"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 #USAGE flag "--role <role>" help="The OpenBao jwt/ auth role to log in with; required unless --revoke"
 #USAGE flag "--github <spec>" help="<permissionset>:<ENV_VAR>: export an App installation token from github/token/<permissionset>"
 #USAGE flag "--cloudflare <spec>" help="<role>:<ENV_VAR>: export a Cloudflare API token from cloudflare/creds/<role>"
