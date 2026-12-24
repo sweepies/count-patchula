@@ -16,6 +16,9 @@ export default {
       }
     }
     const response = await env.ASSETS.fetch(request);
+    // The assets redirect /page to /page/ with a 307. A page's address never
+    // changes back, and a permanent redirect tells search engines to keep /page/.
+    if (response.status === 307) return new Response(null, { status: 308, headers: response.headers });
     return response.headers.get("Content-Type")?.startsWith("text/html") ? negotiated(response) : response;
   },
 };
