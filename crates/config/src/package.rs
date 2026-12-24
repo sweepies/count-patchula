@@ -231,6 +231,12 @@ pub fn split_package(package: &str) -> Option<(&str, &str)> {
     package.rsplit_once('|')
 }
 
+/// The package as people name it, without the registry or repository that
+/// qualifies it.
+pub fn package_name(package: &str) -> &str {
+    split_package(package).map_or(package, |(_, name)| name)
+}
+
 impl PackageId {
     pub fn new(source: Source, registry: Option<Registry>, name: impl Into<String>) -> Self {
         Self {

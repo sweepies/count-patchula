@@ -17,7 +17,7 @@ use forge::{compare_link, releases_url};
 use markdown::demote_headings;
 pub use markdown::{Links, fit, inert, sanitise};
 use patchula_cache::State;
-use patchula_config::{PackageId, split_package};
+use patchula_config::{PackageId, package_name};
 use patchula_datasource::Failure;
 use patchula_datasource::upstream::{ChartNotes, MirrorList, directory, mapped, mirror_url};
 pub use patchula_datasource::upstream::{Forge, ForgeKind, Repository};
@@ -203,9 +203,7 @@ pub(crate) enum Namespace<'a> {
 fn tag_name(id: &PackageId) -> Option<Namespace<'_>> {
     Some(match id.source {
         Source::Pkl => Namespace::Pkl(patchula_config::PklPackage::parse(&id.name)?),
-        Source::Helm => {
-            Namespace::Name(split_package(&id.name).map_or(id.name.as_str(), |(_, chart)| chart))
-        }
+        Source::Helm => Namespace::Name(package_name(&id.name)),
         Source::Npm
         | Source::GithubReleases
         | Source::GithubTags
@@ -1267,7 +1265,7 @@ impl Notes {
         let mut opening = String::new();
         if source.is_some_and(|source| source.chart_sources) && !chart {
             opening.push_str(
-                "<sub>The Count found these notes in the repository the chart lists under <code>sources</code>, so they may describe the packaged application rather than the chart itself.</sub>\n\n",
+                "<sub>The Count found these notes in the repository the chart links to, so they may describe the packaged application rather than the chart itself.</sub>\n\n",
             );
         }
         // Room the fold takes besides the releases: its widest summary, the

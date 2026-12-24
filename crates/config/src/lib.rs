@@ -20,7 +20,7 @@ pub use pkl_project::{
 pub mod settings;
 pub use package::{
     COMPOSER, CapturedDigest, MERGED, NOT_CANONICAL, PackageId, Registry, captured_digest,
-    composer_pattern, join_package, split_package, takes_registry, wildcard,
+    composer_pattern, join_package, package_name, split_package, takes_registry, wildcard,
 };
 mod validate;
 mod virtual_files;

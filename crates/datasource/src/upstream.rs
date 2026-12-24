@@ -220,11 +220,24 @@ pub struct ChartNotes {
     pub cut: bool,
 }
 impl ChartNotes {
-    pub(crate) fn new<'a>(sources: impl Iterator<Item = &'a str>, changes: Option<&str>) -> Self {
+    /// `home` is kept as a last source when it is a repository on a supported
+    /// forge and no source is: many charts link their repository only there.
+    pub(crate) fn new<'a>(
+        sources: impl Iterator<Item = &'a str>,
+        home: Option<&str>,
+        changes: Option<&str>,
+    ) -> Self {
+        let supported = |url: &&str| {
+            Repository::from_url(url).is_some_and(|r| r.github.is_some() || r.forge.is_some())
+        };
+        let mut sources: Vec<_> = sources.take(SOURCES).collect();
+        if !sources.iter().any(supported) {
+            sources.extend(home.filter(supported));
+        }
         let changes = changes.filter(|c| !c.trim().is_empty());
         let kept = changes.map(|c| whole_entries(c, CHANGES_BYTES));
         Self {
-            sources: sources.take(SOURCES).map(str::to_owned).collect(),
+            sources: sources.into_iter().map(str::to_owned).collect(),
             cut: changes
                 .zip(kept)
                 .is_some_and(|(all, kept)| kept.len() < all.len()),
@@ -239,6 +252,7 @@ impl ChartNotes {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str),
+            value["home"].as_str(),
             value["annotations"][CHANGES].as_str(),
         )
     }
@@ -370,7 +384,7 @@ mod tests {
             )
         };
         let long: String = (0..400).map(entry).collect();
-        let notes = ChartNotes::new(std::iter::empty(), Some(&long));
+        let notes = ChartNotes::new(std::iter::empty(), None, Some(&long));
         let kept = notes.changes.as_deref().unwrap();
         assert!(notes.cut);
         assert!(kept.len() <= CHANGES_BYTES, "{}", kept.len());
@@ -382,12 +396,12 @@ mod tests {
         let parsed: Vec<serde_json::Value> = serde_yaml_ng::from_str(kept).unwrap();
         assert_eq!(parsed.len(), kept.matches("- kind").count());
         let short = entry(1);
-        let notes = ChartNotes::new(std::iter::empty(), Some(&short));
+        let notes = ChartNotes::new(std::iter::empty(), None, Some(&short));
         assert_eq!(notes.changes.as_deref(), Some(short.as_str()));
         assert!(!notes.cut);
         // One entry larger than the cap has no boundary to cut at.
         let huge = format!("- {}", "y".repeat(CHANGES_BYTES * 2));
-        let notes = ChartNotes::new(std::iter::empty(), Some(&huge));
+        let notes = ChartNotes::new(std::iter::empty(), None, Some(&huge));
         assert!(notes.cut);
         assert_eq!(notes.changes.unwrap().len(), CHANGES_BYTES);
     }

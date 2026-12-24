@@ -10,7 +10,7 @@ crates-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/cata
 pypi-catalog-v2	10	crates/datasource/src/compact.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,postcard,semver,serde,serde_json
 terraform-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs	pep440_rs,semver,serde,serde_json
 terraform-services	1	crates/datasource/src/terraform.rs,crates/http/src/derive.rs	serde,serde_json
-helm-index	15	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json
+helm-index	16	crates/datasource/src/helm.rs,crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/datasource/src/upstream.rs,crates/versioning/src/lib.rs,crates/http/src/derive.rs	libyaml-safer,nodejs-semver,semver,serde,serde_json
 pypi-index-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json
 pypi-simple-catalog	15	crates/datasource/src/registries.rs,crates/datasource/src/catalog.rs,crates/versioning/src/lib.rs,crates/versioning/src/extended.rs,crates/http/src/derive.rs,crates/words/src/lib.rs	pep440_rs,semver,serde,serde_json
 nuget-flat	9	crates/datasource/src/nuget.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
@@ -25,7 +25,7 @@ rubygems-versions	9	crates/datasource/src/rubygems.rs,crates/datasource/src/cata
 rubygems-info	5	crates/datasource/src/rubygems.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
 forge-gitlab-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
 forge-gitea-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json
-oci-config-notes	16	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2
+oci-config-notes	17	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2
 oci-tags	16	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json
 image-platform	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2
 sbom-os	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2
