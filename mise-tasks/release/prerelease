@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="In the release bot's job: tag the release PR's head as v<version>-rc.<n>, the next prerelease of its version, once it is the bot's exact bump of main and its checks passed; the tag starts the release workflow, which publishes a prerelease. Needs GH_TOKEN from openbao:lease"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 #USAGE flag "--dry-run" help="Make every check and print the tag, but push nothing"
 
 # The owner points a server at the prerelease image, watches it work, and only
