@@ -17,7 +17,7 @@ pkl = "0.33.1"
 "github:jdx/arbitre" = { version = "3.1.0", lazy = true, lazy_bins = [
   "arbitre",
 ] }
-betterleaks = "1.10.1"
+betterleaks = "2.0.3"
 typos = { version = "1.53.0", lazy = true }
 zizmor = { version = "1.33.1", lazy = true }
 # nu-lint publishes Linux builds only, on Codeberg; macOS builds it from crates.io.
