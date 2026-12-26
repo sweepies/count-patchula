@@ -94,9 +94,21 @@ def main [--arch: string = "amd64"] {
     # The server asks GitHub who its App is before it listens, and the API's
     # address is fixed, so a throwaway App needs a stand-in GitHub: openssl
     # serves one answer for api.github.com under a CA only this container
-    # trusts.
-    job spawn { cd $"($work)/www"; try { ^sudo openssl s_server -accept 443 -cert ../github.pem -key ../github.key -WWW -quiet } }
-    let github = [--add-host api.github.com:host-gateway --volume $"($work)/ca.pem:/etc/smoke-ca.pem:ro" --env SSL_CERT_FILE=/etc/smoke-ca.pem]
+    # trusts. It listens on Docker's bridge alone: some GitHub runners have a
+    # proxy of their own on 127.0.0.2:443, so port 443 on every address is
+    # taken there.
+    let bridge = ^docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' | str trim
+    job spawn { cd $"($work)/www"; try { ^sudo openssl s_server -accept $"($bridge):443" -cert ../github.pem -key ../github.key -WWW -quiet } }
+    # The server stops when it cannot reach GitHub, so it starts only once the
+    # stand-in answers.
+    mut answers = false
+    for _ in 1..100 {
+      $answers = (^curl --silent --fail --max-time 2 --output /dev/null --cacert $"($work)/ca.pem" --resolve $"api.github.com:443:($bridge)" https://api.github.com/app | complete).exit_code == 0
+      if $answers { break }
+      sleep 100ms
+    }
+    check "the stand-in GitHub answers" $answers
+    let github = [--add-host $"api.github.com:($bridge)" --volume $"($work)/ca.pem:/etc/smoke-ca.pem:ro" --env SSL_CERT_FILE=/etc/smoke-ca.pem]
     for shape in ($shapes | where image == $image) {
       serve $name $image $shape.data [...$shape.args ...$github ...$credentials] $shape.shape
       check $"($shape.shape): cache.sqlite in the volume" ((^docker exec $name test -f /var/lib/patchula/cache.sqlite | complete).exit_code == 0)
@@ -127,7 +139,7 @@ def main [--arch: string = "amd64"] {
   } catch {|e| $e.msg }
   if $out != "passed" { print (^docker logs $name | complete | get stderr | lines | last 20 | str join "\n") }
   try { ^docker rm --force $name }
-  try { ^sudo pkill -f "s_server -accept 443" }
+  try { ^sudo pkill -f "s_server -accept" }
   try { ^docker volume rm $volume $upgrade }
   try { ^sudo rm --recursive --force $work }
   if $out != "passed" { error make --unspanned {msg: $out} }
