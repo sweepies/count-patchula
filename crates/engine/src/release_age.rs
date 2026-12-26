@@ -124,7 +124,11 @@ fn lower(scheme: Ecosystem, new: &str, old: &str) -> bool {
 /// Why `release` is inside the wait, or `None` when it is not or nothing
 /// dates it.
 async fn young(sources: &Client, release: &Checked, now: DateTime<Utc>) -> Option<String> {
-    let name = format!("{} {}", shown(&release.id), release.version);
+    let name = format!(
+        "{} {}",
+        patchula_config::package_name(&release.id.name),
+        release.version
+    );
     let published = match release.recorded.as_deref().and_then(Published::parse) {
         Some(published) => published,
         None => match sources.lookup(&release.id).await {
@@ -160,9 +164,4 @@ async fn young(sources: &Client, release: &Checked, now: DateTime<Utc>) -> Optio
             format!("{name} is old enough at {ready}")
         }
     })
-}
-
-/// The package as people name it, without its registry.
-fn shown(id: &PackageId) -> &str {
-    patchula_config::split_package(&id.name).map_or(&id.name, |(_, name)| name)
 }

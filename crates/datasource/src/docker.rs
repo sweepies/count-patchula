@@ -52,7 +52,7 @@ fn validate_tag(tag: &str) -> Result<()> {
     }
 }
 /// What release notes read from a config blob: an image's source and version
-/// labels, and a Helm chart's `sources` and Artifact Hub changes, with the
+/// labels, and a Helm chart's `sources`, `home` and Artifact Hub changes, with the
 /// blob's SHA-256 so a read by digest can be checked.
 fn compact_config(
     body: &mut dyn std::io::Read,
@@ -70,7 +70,7 @@ fn compact_config(
     .map_err(|_| patchula_http::CacheError::Document)
 }
 pub(crate) const OCI_CONFIG_NOTES: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("oci-config-notes", 16, compact_config);
+    patchula_http::Derived::new("oci-config-notes", 17, compact_config);
 
 /// The config of one image or chart version, as release notes read it.
 struct ImageConfig {

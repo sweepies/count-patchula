@@ -709,6 +709,7 @@ struct ChartFields {
     digest: Option<String>,
     deprecated: bool,
     sources: Option<Yaml>,
+    home: Option<Yaml>,
     annotations: Option<Yaml>,
 }
 /// The pairs a `Node` holds as a mapping, or as a sequence, where serde's
@@ -803,6 +804,13 @@ fn chart_item_fields(walk: &mut Walk, fields: &mut ChartFields) -> Result<(), ()
                         }
                         seen |= 32;
                     }
+                    "home" => {
+                        fields.home = optional_value(&walk.node(value, 124)?)?;
+                        if seen & 64 != 0 {
+                            return Err(());
+                        }
+                        seen |= 64;
+                    }
                     _ => walk.skip(value)?,
                 }
             }
@@ -850,6 +858,7 @@ impl ChartFields {
             .unwrap_or_default();
         let notes = upstream::ChartNotes::new(
             sources.into_iter(),
+            self.home.as_ref().and_then(Yaml::as_str),
             self.annotations
                 .as_ref()
                 .and_then(|a| a.get(upstream::CHANGES))
@@ -925,6 +934,10 @@ fn chart_item_nodes(node: &Node) -> Result<ChartFields, ()> {
             "annotations" => {
                 fields.annotations = optional_value(value)?;
                 32
+            }
+            "home" => {
+                fields.home = optional_value(value)?;
+                64
             }
             _ => continue,
         };
@@ -1045,7 +1058,7 @@ fn helm_walk(body: &mut dyn Read) -> std::result::Result<Vec<u8>, CacheError> {
         .collect();
     index(charts)
 }
-pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 15, helm);
+pub(crate) const HELM_INDEX: Derived<CacheError> = Derived::new("helm-index", 16, helm);
 
 /// Where each chart's document sits in an indexed body, as `[start, length]`
 /// past the table.
@@ -1109,6 +1122,7 @@ mod tests {
             #[serde(default)]
             deprecated: bool,
             sources: Option<serde_yaml_ng::Value>,
+            home: Option<serde_yaml_ng::Value>,
             annotations: Option<serde_yaml_ng::Value>,
         }
         let index: Index = serde_yaml_ng::from_reader(body).map_err(|_| CacheError::Document)?;
@@ -1127,6 +1141,7 @@ mod tests {
                             .into_iter()
                             .flatten()
                             .filter_map(serde_yaml_ng::Value::as_str),
+                        v.home.as_ref().and_then(serde_yaml_ng::Value::as_str),
                         v.annotations
                             .as_ref()
                             .and_then(|a| a.get(upstream::CHANGES))
@@ -1241,7 +1256,7 @@ mod tests {
         let cases: &[&[u8]] = &[
             // A plain index, and one carrying everything the derive reads.
             b"entries: {}",
-            b"apiVersion: v1\nentries:\n  chart:\n    - version: 1.2.3\n      created: '2020-01-01'\n      digest: abc\n      deprecated: true\n      sources: [https://x.test/1]\n      annotations:\n        artifacthub.io/changes: 'a change'\n    - version: 1.2.4\n      urls: [deep, ignored, values]\n",
+            b"apiVersion: v1\nentries:\n  chart:\n    - version: 1.2.3\n      created: '2020-01-01'\n      digest: abc\n      deprecated: true\n      home: https://github.com/o/r\n      sources: [https://x.test/1]\n      annotations:\n        artifacthub.io/changes: 'a change'\n    - version: 1.2.4\n      urls: [deep, ignored, values]\n",
             // Anchors and aliases at every position.
             b"base: &v 1.0\nentries:\n  c:\n    - version: *v\n      digest: *missing\n",
             b"entries:\n  c:\n    - version: 1.0\n      sources: &s [a, b]\n  d:\n    - version: 2.0\n      sources: *s\n",
@@ -2018,6 +2033,7 @@ entries: {{}}
         "digest",
         "deprecated",
         "sources",
+        "home",
         "annotations",
         "urls",
         "keywords",

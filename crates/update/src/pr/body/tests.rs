@@ -38,6 +38,30 @@ fn pr(text: &str) -> model::PullRequest {
     .expect("a complete REST pull request")
 }
 
+/// The registry that qualifies a package stays out of what people read, in
+/// the table and in the line about its release notes.
+#[test]
+fn a_package_is_named_without_the_registry_that_qualifies_it() {
+    let permits = BTreeMap::new();
+    let chart = |name: &str| {
+        change(&patchula_config::join_package(
+            "https://charts.example.test",
+            name,
+        ))
+    };
+    let plan = update_plan("patchula/charts", vec![chart("node"), chart("app")]);
+    let bodies = bodies(&permits);
+    let mut draft = bodies.draft(&plan);
+    while draft.next().is_some() {
+        draft.push(&Fetched::Lasting(None));
+    }
+    let body = draft.finish();
+    let read = &body[..body.find("<!-- patchula-content").unwrap()];
+    assert!(read.contains("| **node** |"), "{read}");
+    assert!(read.contains("| **app** |"), "{read}");
+    assert!(!read.contains("charts.example.test"), "{read}");
+}
+
 /// The refs a relock advanced join the content hash, so a new moved ref
 /// rewrites the body.
 #[test]

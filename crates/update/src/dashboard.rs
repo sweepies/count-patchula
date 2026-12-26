@@ -8,7 +8,7 @@ use crate::{
     text::{self, code},
 };
 use patchula_cache::{Cache, State};
-use patchula_config::{Config, Registry};
+use patchula_config::{Config, Registry, package_name};
 use patchula_github::Client;
 use patchula_manager::hash;
 use patchula_report::{Dependency, Repository};
@@ -1113,7 +1113,11 @@ fn details(output: &str, indent: &str) -> String {
 /// A plan's title, with the names of its packages as code.
 fn titled(plan: &Plan) -> String {
     let message = plan.action().message.as_str();
-    let mut names: Vec<_> = plan.changes().iter().map(|c| c.package.as_str()).collect();
+    let mut names: Vec<_> = plan
+        .changes()
+        .iter()
+        .map(|c| package_name(&c.package))
+        .collect();
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     names.dedup();
     match names

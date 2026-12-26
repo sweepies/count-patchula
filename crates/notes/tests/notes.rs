@@ -2156,9 +2156,9 @@ async fn an_oci_chart_lists_its_own_changes_for_each_version_in_the_range() {
         "The chart lists no changes for this version.\n"
     );
     let text = notes.render("app", patchula_notes::Naming::Only, 12_000);
-    // The chart's own notes link no upstream and carry no `sources` disclaimer.
+    // The chart's own notes link no upstream and carry no disclaimer.
     assert!(
-        text.contains("#### 1.3.0\n") && !text.contains("lists under `sources`"),
+        text.contains("#### 1.3.0\n") && !text.contains("the chart links to"),
         "{text}"
     );
     // Nothing on GitHub was read: no mirror lists, release bodies or changelogs.
@@ -2275,6 +2275,38 @@ async fn a_helm_repository_chart_reads_its_changes_and_sources_from_the_index() 
     // The index is downloaded once; later reads only revalidate it.
     let requests = routes.requests.lock().unwrap().len();
     assert_eq!(requests - routes.not_modified.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_helm_repository_chart_without_a_usable_source_links_its_home() {
+    let index = json!({"apiVersion":"v1","entries":{
+        "app":[
+            {"version":"1.3.0","home":"https://github.com/example/home",
+             "sources":["https://github.com/example/charts"]},
+            {"version":"1.2.0","home":"https://github.com/example/home",
+             "sources":["https://example.com/app/charts"]},
+            {"version":"1.1.0","home":"https://github.com/example/home"},
+            {"version":"1.0.0","home":"https://example.com/app/docs"}
+        ]
+    }});
+    let routes = routes(&[("https://charts.example.com/index.yaml", index)]);
+    let client = notes(routes, memory().await).await;
+    let id = patchula_config::PackageId::public(Source::Helm, "https://charts.example.com|app");
+    for (version, expected) in [
+        ("1.3.0", Some("example/charts")),
+        ("1.2.0", Some("example/home")),
+        ("1.1.0", Some("example/home")),
+        ("1.0.0", None),
+    ] {
+        let source = client.source_repository(&id, version).await.unwrap();
+        assert_eq!(
+            source.as_ref().and_then(|s| s.github.as_deref()),
+            expected,
+            "{version}"
+        );
+        // A website is not a repository to report as unsupported.
+        assert_eq!(source.is_some(), expected.is_some(), "{version}");
+    }
 }
 
 #[test]

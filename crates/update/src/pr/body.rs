@@ -5,7 +5,7 @@
 use crate::markers;
 use crate::pull_requests::{BODY_LIMIT, body, checked, recheck_hashed, recheck_timing};
 use crate::{Change, Plan};
-use patchula_config::PackageId;
+use patchula_config::{PackageId, package_name};
 use patchula_github::model;
 use patchula_manager::hash;
 use patchula_notes::{Naming, escape_html};
@@ -109,7 +109,7 @@ impl Row<'_> {
     fn render(&self, link: Option<&Link>) -> String {
         let name = format!(
             "**{}**",
-            cell(&self.first.package)
+            cell(package_name(&self.first.package))
                 .replace('[', "\\[")
                 .replace(']', "\\]")
         );
@@ -651,17 +651,16 @@ impl Draft<'_> {
         let missing = self.block_break();
         self.notes.push(missing, usize::MAX);
         let budget = self.notes.room(NOTES_SECTION_CAP);
+        let name = package_name(&change.package);
         let section = match fetched {
-            Fetched::Read(notes) => notes.render(&change.package, self.naming, budget),
+            Fetched::Read(notes) => notes.render(name, self.naming, budget),
             Fetched::Lasting(None) => {
-                patchula_notes::Notes::default().render(&change.package, self.naming, budget)
+                patchula_notes::Notes::default().render(name, self.naming, budget)
             }
-            Fetched::Lasting(Some(source)) => {
-                unreadable_notes(&change.package, self.naming, source, budget)
-            }
+            Fetched::Lasting(Some(source)) => unreadable_notes(name, self.naming, source, budget),
             Fetched::Transient => {
                 self.failed = true;
-                failed_notes(&change.package, self.naming, budget)
+                failed_notes(name, self.naming, budget)
             }
         };
         // Each section was rendered within its budget; one that would not
@@ -991,7 +990,9 @@ fn deprecation_section(changes: &[Change]) -> String {
     let mut deprecated: BTreeMap<&str, &str> = BTreeMap::new();
     for change in changes {
         if let Some(message) = &change.deprecated {
-            deprecated.entry(&change.package).or_insert(message);
+            deprecated
+                .entry(package_name(&change.package))
+                .or_insert(message);
         }
     }
     if deprecated.is_empty() {
@@ -1032,7 +1033,7 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
                     advisory.severity.is_none(),
                     advisory.severity,
                     advisory.id.as_str(),
-                    change.package.as_str(),
+                    package_name(&change.package),
                 ))
                 .or_insert(advisory);
         }
@@ -1042,8 +1043,9 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
     }
     let mut packages: Vec<&str> = Vec::new();
     for change in changes.iter().filter(|c| c.image.is_none()) {
-        if !change.advisories.is_empty() && !packages.contains(&change.package.as_str()) {
-            packages.push(&change.package);
+        let name = package_name(&change.package);
+        if !change.advisories.is_empty() && !packages.contains(&name) {
+            packages.push(name);
         }
     }
     let headline = format!(

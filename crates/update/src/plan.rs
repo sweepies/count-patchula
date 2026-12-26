@@ -2,7 +2,7 @@ use crate::Snapshot;
 use crate::error::PlanError;
 use crate::identity::update_key;
 use futures_util::StreamExt;
-use patchula_config::{Config, PackageId, Registry, split_package};
+use patchula_config::{Config, PackageId, Registry, package_name};
 use patchula_lockfiles as contract;
 use patchula_manager::{Dependency, Edit, EditForm, Edits, hash, hash_json};
 use patchula_report::{BranchAction, BranchStatus, FileAction, Repository, Update};
@@ -1593,7 +1593,7 @@ pub async fn lock_all(
 /// Registry-qualified identities (`registry|name`) name their branch after the
 /// package, not the registry URL.
 fn package_slug(package: &str) -> String {
-    slug(split_package(package).map_or(package, |(_, name)| name))
+    slug(package_name(package))
 }
 fn slug(value: &str) -> String {
     let s = value
