@@ -96,6 +96,15 @@ def main [--arch: string = "amd64"] {
     # serves one answer for api.github.com under a CA only this container
     # trusts.
     job spawn { cd $"($work)/www"; try { ^sudo openssl s_server -accept 443 -cert ../github.pem -key ../github.key -WWW -quiet } }
+    # The server stops when it cannot reach GitHub, so it starts only once the
+    # stand-in answers.
+    mut answers = false
+    for _ in 1..100 {
+      $answers = (^curl --silent --fail --max-time 2 --output /dev/null --cacert $"($work)/ca.pem" --resolve api.github.com:443:127.0.0.1 https://api.github.com/app | complete).exit_code == 0
+      if $answers { break }
+      sleep 100ms
+    }
+    check "the stand-in GitHub answers" $answers
     let github = [--add-host api.github.com:host-gateway --volume $"($work)/ca.pem:/etc/smoke-ca.pem:ro" --env SSL_CERT_FILE=/etc/smoke-ca.pem]
     for shape in ($shapes | where image == $image) {
       serve $name $image $shape.data [...$shape.args ...$github ...$credentials] $shape.shape
