@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="Set the workspace to a release version with cargo-release, which writes Cargo.toml and Cargo.lock. With --check, test that a commit is exactly such a bump of its parent instead"
-#MISE tools={"github:crate-ci/cargo-release"="1.1.7", gh="2.103.3"}
+#MISE tools={"github:crate-ci/cargo-release"="1.1.7", gh="2.108.0"}
 #USAGE arg "[version]" help="The version to release, such as 0.9.0"
 #USAGE flag "--check <commit>" help="Check that this commit only bumps the version of its single parent; print bump=true or bump=false (also to GITHUB_OUTPUT)"
 #USAGE flag "--expect <version>" help="With --check, also require the commit to bump to this version"

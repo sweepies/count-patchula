@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="Measure each crate's unit-test time from a full CI run and rewrite mise-tasks/ci/crate-timings.tsv, which ci:plan packs the test shards by; needs GH_TOKEN"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 #USAGE flag "--run <id>" help="The CI run to measure; defaults to the latest successful scheduled or dispatched run with three unit-test shards"
 #USAGE flag "--check" help="Report the shard balance and the proposed weights without rewriting the file"
 

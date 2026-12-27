@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="In the release bot's job: check that a commit is the bot's exact bump of origin/main to the version release:next picks for it, and print that version; fail otherwise. With --pr, also require every check on that PR to have passed (needs GH_TOKEN). Checks out origin/main"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 #USAGE arg "<commit>" help="The release PR's head"
 #USAGE flag "--pr <number>" help="The release PR, whose checks must all have passed"
 

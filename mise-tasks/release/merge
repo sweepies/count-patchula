@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="In the release bot's job: merge the release PR when its checks passed, it is the bot's bump of the current main, and a published prerelease ships the same as its head; at most weekly unless --now. Needs GH_TOKEN from openbao:lease"
-#MISE tools={gh="2.103.3"}
+#MISE tools={gh="2.108.0"}
 #USAGE flag "--now" help="Merge regardless of when the latest release was"
 #USAGE flag "--dry-run" help="Make every check and print what would merge, but merge nothing"
 
