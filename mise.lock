@@ -3,44 +3,51 @@
 lockfile_version = 3
 
 [[tools.apko]]
-version = "1.4.13"
+version = "1.5.26"
 backend = "aqua:chainguard-dev/apko"
-specifiers = ["1.4.13"]
+specifiers = ["1.5.26"]
 
 [tools.apko."platforms.linux-arm64"]
-checksum = "sha256:5efcfad7166ab90d4a19434547474611c7b138afdbbd7d040593fdf4b61b7d09"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670562047"
+checksum = "sha256:a3d5036ac195e04f4b1308fd61a87e4cdf20f411ec4548d521b50a4df9015e38"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928665838"
 
 [tools.apko."platforms.linux-arm64-musl"]
-checksum = "sha256:5efcfad7166ab90d4a19434547474611c7b138afdbbd7d040593fdf4b61b7d09"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670562047"
+checksum = "sha256:a3d5036ac195e04f4b1308fd61a87e4cdf20f411ec4548d521b50a4df9015e38"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928665838"
 
 [tools.apko."platforms.linux-x64"]
-checksum = "sha256:2377cd4a2efed58905da580f835fbdf2a6ed4ad0f10ff541827153a42d491cee"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670561998"
+checksum = "sha256:c5720c5914f6c671a6d5c22ffdad50774eb194cc59bb01a2f41e215cd9e76af1"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928666298"
 
 [tools.apko."platforms.linux-x64-baseline"]
-checksum = "sha256:2377cd4a2efed58905da580f835fbdf2a6ed4ad0f10ff541827153a42d491cee"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670561998"
+checksum = "sha256:c5720c5914f6c671a6d5c22ffdad50774eb194cc59bb01a2f41e215cd9e76af1"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928666298"
 
 [tools.apko."platforms.linux-x64-musl"]
-checksum = "sha256:2377cd4a2efed58905da580f835fbdf2a6ed4ad0f10ff541827153a42d491cee"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670561998"
+checksum = "sha256:c5720c5914f6c671a6d5c22ffdad50774eb194cc59bb01a2f41e215cd9e76af1"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928666298"
 
 [tools.apko."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:2377cd4a2efed58905da580f835fbdf2a6ed4ad0f10ff541827153a42d491cee"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670561998"
+checksum = "sha256:c5720c5914f6c671a6d5c22ffdad50774eb194cc59bb01a2f41e215cd9e76af1"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928666298"
 
 [tools.apko."platforms.macos-arm64"]
-checksum = "sha256:b413d7c4b9b5280b5d33d7db8844db6e3540bc0e34c732169706ef7f14d3395c"
-url = "https://github.com/chainguard-dev/apko/releases/download/v1.4.13/apko_1.4.13_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/670562033"
+checksum = "sha256:ec50cca6fb2142941f24fe69f352d17f6cc36709f7697773da8144e19ae3692c"
+checksum_source = "mise-versions"
+url = "https://github.com/chainguard-dev/apko/releases/download/v1.5.26/apko_1.5.26_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/chainguard-dev/apko/releases/assets/928665836"
 
 [[tools.aube]]
 version = "2.11.3"

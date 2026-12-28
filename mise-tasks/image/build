@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="Build the server image from the musl release archives in target/dist into target/image/image.tar, an OCI index for both platforms, and load each platform into the local Docker as patchula:smoke-<arch>"
-#MISE tools={melange="0.63.2", apko="1.4.13"}
+#MISE tools={melange="0.63.2", apko="1.5.26"}
 
 # Each build takes Wolfi's current packages, so a release picks up its fixes.
 # Every timestamp comes from the commit, so image:push, which builds again from

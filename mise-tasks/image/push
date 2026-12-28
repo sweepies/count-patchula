@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 #MISE description="Publish the image image:build made, with apko's SBOMs, as its version and latest, or as a prerelease version (X.Y.Z-rc.N) and rc; needs a registry login"
-#MISE tools={apko="1.4.13"}
+#MISE tools={apko="1.5.26"}
 #USAGE flag "--repository <repository>" default="ghcr.io/sweepies/count-patchula" help="Image repository to publish to"
 
 # apko builds the image again, offline, from the packages image:build cached,
