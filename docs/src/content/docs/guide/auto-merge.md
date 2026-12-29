@@ -88,10 +88,14 @@ rules {
     apply {
       waitHours = 0
       merge = true
+      skipPrLimits = true
     }
   }
 }
 ```
+
+`skipPrLimits` opens the PR even when the repository already has
+[`prs.concurrent`](/guide/pull-requests/#limits-and-holds) others open.
 
 To follow releases such as `1.2.0` and their candidates such as
 `1.2.0-rc.1`, add this line inside `apply` for the relevant image.

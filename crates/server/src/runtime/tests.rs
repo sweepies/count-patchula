@@ -1306,9 +1306,21 @@ fn every_trigger_and_switch_and_filters() {
         );
         let mut own = payload.clone();
         own["sender"]["login"] = json!("patchula[bot]");
+        // GitHub sends a check suite as whoever pushed its commit, which on
+        // the Count's own PRs is the bot.
+        let expected = if switch == "checks" {
+            Ok(Triggered::Work(vec![Work {
+                installation: 1,
+                repo: "owner/repo".into(),
+                check_prs: Some(std::collections::BTreeSet::from([1])),
+                priority: Priority::Check,
+            }]))
+        } else {
+            Err("own-bot ignored")
+        };
         assert_eq!(
             crate::webhook::classify(event, &typed(&own), &settings, "patchula[bot]"),
-            Err("own-bot ignored")
+            expected
         );
     }
     let mut feature = payload();

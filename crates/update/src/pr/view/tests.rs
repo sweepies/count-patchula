@@ -386,3 +386,40 @@ fn admit_consults_only_the_closed_reads_it_selects() {
         }
     }
 }
+
+/// `skipPrLimits` admits a plan past both limits only when every change on
+/// it opts in, and the PR it opens still counts for the plans after it.
+#[test]
+fn skip_pr_limits_admits_a_plan_whose_changes_all_opt_in() {
+    let plan = |branch: &str, skips: &[bool]| {
+        let mut draft = Draft::new(BranchAction {
+            repository: REPO.into(),
+            ..testing::action(branch)
+        });
+        for (i, skip) in skips.iter().enumerate() {
+            draft = draft.change(Change {
+                skip_pr_limits: *skip,
+                ..testing::change(&format!("package-{i}"))
+            });
+        }
+        draft.build()
+    };
+    for (config, hold) in [
+        (config(Some(1), None), Hold::Concurrent),
+        (config(None, Some(1)), Hold::PerHour),
+    ] {
+        let mut plans = vec![
+            plan(PLAN_A_BRANCH, &[true, true]),
+            plan(PLAN_B_BRANCH, &[true, false]),
+            plan(OTHER_BRANCH, &[true]),
+        ];
+        let controls = Controls::default();
+        let pulls = read(&[], &plans, &controls);
+        admit(&pulls, &mut plans, &controls, &config, OWNER);
+        assert_eq!(
+            plans.iter().map(|p| p.held(&hold)).collect::<Vec<_>>(),
+            [false, true, false],
+            "{hold:?}"
+        );
+    }
+}

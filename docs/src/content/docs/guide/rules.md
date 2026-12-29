@@ -69,6 +69,7 @@ lockfiles, which is off by default and which
 | `releaseNotes`, `bodyNotes` | release notes in the PR body, and extra lines of your own |
 | `waitHours` | release-age wait in whole hours; `0` turns it off |
 | `windows` | when proposals may be created; an empty list means any time, or once a day for `lockfile` updates, which are [weekly by default](/guide/lockfile-maintenance/#when-it-runs) |
+| `skipPrLimits` | `true` opens the PR even when [`prs.concurrent` or `prs.perHour`](/guide/pull-requests/#limits-and-holds) is reached; a PR with several updates needs it on all of them |
 | `permitted` | a version filter targets must match, such as `"semver:^24"`. It replaces the [default prerelease policy](/guide/lookup-policy/#prereleases), so matching prereleases qualify too. |
 
 Windows are five-field cron expressions in an IANA timezone; weekdays count

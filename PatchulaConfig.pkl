@@ -161,6 +161,9 @@ class Policy {
   /// An empty window list means updates may be proposed at any time, and
   /// `lockfile` updates once a day.
   windows: Listing<Window> = new {}
+  /// Open a PR even when `prs.concurrent` or `prs.perHour` is reached. A PR
+  /// with several updates skips the limits only when all of them do.
+  skipPrLimits: Boolean = false
 }
 
 /// Null leaves an earlier policy unchanged. Rules apply in declaration order;
@@ -179,6 +182,7 @@ class Overrides {
   permitted: String? = null
   waitHours: Int? = null
   windows: Listing<Window>? = null
+  skipPrLimits: Boolean? = null
 }
 
 class Rule {

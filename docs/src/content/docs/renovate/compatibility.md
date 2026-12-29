@@ -168,7 +168,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `minimumReleaseAge` | `waitHours`, 24 by default |
 | Cargo's committed `global-min-publish-age` | read as a floor under `waitHours` for the crates.io dependencies it reaches; security fixes bypass it, and the lockfile run's Cargo enforces it on transitive crates too |
 | `schedule`, `timezone` | cron `windows` with a zone; no natural-language schedules |
-| `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default) |
+| `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default); a rule skips both with `skipPrLimits` |
 | `rebaseWhen` | `rebase`: `conflicts` or `behind` |
 | `gitIgnoredAuthors` | no author list; a commit opts in with a [`Patchula-Fixup` trailer](/guide/pull-requests/#fixup-commits) |
 | "Edited/Blocked" notification on a PR whose branch someone else changed | a [tainted callout](/guide/pull-requests/#tainted-branches); the Count also leaves an obsolete PR on such a branch open instead of closing it |

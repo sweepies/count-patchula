@@ -819,6 +819,9 @@ pub(crate) enum Triggered {
 }
 
 /// What a delivery starts, or why it starts nothing.
+/// GitHub names whoever pushed the commit as the sender of its check suites,
+/// so completed checks on the Count's own branches arrive as his own events
+/// and are the one kind of those he acts on.
 /// The gates run in a fixed order — the bot's own delivery, the
 /// installation allowlist, the trigger, the repository allowlist — and the
 /// first that fails names the reason. A published package passes the
@@ -832,14 +835,15 @@ pub(crate) fn classify(
 ) -> Result<Triggered, &'static str> {
     const UNRELATED: &str = "unrelated event or action";
     const NOT_ALLOWLISTED: &str = "not allowlisted";
-    if payload.from(bot) {
+    let action = payload.action.as_deref().unwrap_or("");
+    let trigger = Trigger::of(event, action);
+    if payload.from(bot) && trigger != Some(Trigger::Checks) {
         return Err("own-bot ignored");
     }
     let Some(id) = payload.allowed_installation(settings) else {
         return Err(NOT_ALLOWLISTED);
     };
-    let action = payload.action.as_deref().unwrap_or("");
-    let Some(trigger) = Trigger::of(event, action) else {
+    let Some(trigger) = trigger else {
         return Err(UNRELATED);
     };
     if !trigger.enabled(&settings.server.triggers) {

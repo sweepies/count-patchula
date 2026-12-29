@@ -166,7 +166,8 @@ impl<'a> Effective<'a> {
             release_notes,
             body_notes,
             wait_hours,
-            windows
+            windows,
+            skip_pr_limits
         );
         // `""` stays set: an explicit "no group" must outrank the built-in
         // repository group, and `proposal` drops it from the update.
@@ -286,6 +287,7 @@ impl Evaluator {
                 commit_prefix,
                 release_notes,
                 body_notes,
+                skip_pr_limits,
             } = shared;
             *versions == Some(policy.versions)
                 && *channel == Some(policy.channel)
@@ -296,6 +298,7 @@ impl Evaluator {
                 && *commit_prefix == policy.commit_prefix
                 && *release_notes == policy.release_notes
                 && *body_notes == policy.body_notes
+                && *skip_pr_limits == policy.skip_pr_limits
         };
         let mut policies = self.policies.lock().expect("update policies");
         if let Some(shared) = policies.iter().find(|shared| same(shared)) {
@@ -311,6 +314,7 @@ impl Evaluator {
             commit_prefix: policy.commit_prefix.clone(),
             release_notes: policy.release_notes,
             body_notes: policy.body_notes.clone(),
+            skip_pr_limits: policy.skip_pr_limits,
         });
         policies.push(shared.clone());
         shared
