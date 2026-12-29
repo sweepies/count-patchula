@@ -29,7 +29,7 @@ impl Engine {
         if !self.advisories {
             return;
         }
-        // The package, its tag and its pinned digest.
+        // The package, its tag, and its pinned or already read digest.
         type Image = (String, String, Option<String>);
         let mut waiting: Vec<(usize, usize, Image, AdvisoryQuery)> = Vec::new();
         let mut images: BTreeMap<Image, bool> = BTreeMap::new();
@@ -54,7 +54,13 @@ impl Engine {
                 let Some(query) = patchula_lookup::image_query(&dep.dependency, catalog) else {
                     continue;
                 };
-                let image = (dep.package.clone(), dep.current.clone(), dep.digest.clone());
+                // The image lane has usually read an unpinned tag's digest.
+                let tag = (dep.package.clone(), dep.current.clone());
+                let digest = dep
+                    .digest
+                    .as_ref()
+                    .or_else(|| lookups.image_digests.get(&tag)?.as_ref().ok());
+                let image = (tag.0, tag.1, digest.cloned());
                 *images.entry(image.clone()).or_default() |= dep.needs.revalidate;
                 waiting.push((r, d, image, query));
             }
