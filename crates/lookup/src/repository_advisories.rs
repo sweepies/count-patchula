@@ -72,14 +72,16 @@ pub fn image_advisories(
             let mut ranges = Vec::new();
             for vulnerability in &advisory.vulnerabilities {
                 // One product nobody can read leaves the advisory undecided.
-                let (events, patched) = events(vulnerability)?;
+                let (named, events, patched) = events(vulnerability)?;
                 // A product whose fix the image never shipped is another one.
-                if patched.iter().any(|fixed| {
-                    SCHEME.order(fixed, &current) == Ordering::Greater
-                        && tags
-                            .iter()
-                            .any(|tag| SCHEME.order(tag, fixed) == Ordering::Equal)
-                }) {
+                if named.covers(&current)
+                    && patched.iter().any(|fixed| {
+                        SCHEME.order(fixed, &current) == Ordering::Greater
+                            && tags
+                                .iter()
+                                .any(|tag| SCHEME.order(tag, fixed) == Ordering::Equal)
+                    })
+                {
                     ranges.push(Range {
                         kind: "ECOSYSTEM".into(),
                         events,
@@ -114,7 +116,10 @@ pub fn image_advisories(
 /// release from the lowest one named affected up to the last fix is
 /// affected, except those at or past a fix on that fix's own minor line:
 /// `< 2.0.1` fixed in `1.2.3, 2.0.1` leaves 1.2.4 fixed and 1.3.0 affected.
-fn events(vulnerability: &RepositoryVulnerability) -> Option<(Vec<Event>, Vec<Parsed>)> {
+/// That is wider than the text where it stops short of the fix, so a target
+/// is never called fixed on a guess; the tag in use must be inside the text
+/// itself, which comes first.
+fn events(vulnerability: &RepositoryVulnerability) -> Option<(Named, Vec<Event>, Vec<Parsed>)> {
     let mut patched = vulnerability
         .patched
         .split(',')
@@ -122,9 +127,12 @@ fn events(vulnerability: &RepositoryVulnerability) -> Option<(Vec<Event>, Vec<Pa
         .collect::<Option<Vec<_>>>()?;
     patched.sort_by(|(a, _), (b, _)| SCHEME.order(a, b));
     let last = patched.last()?;
-    let introduced = introduced(&vulnerability.affected, &last.0)?;
+    let named = Named::read(&vulnerability.affected, &last.0)?;
     let mut events = vec![Event::Introduced(
-        introduced.map_or_else(|| "0".into(), |(_, text)| text),
+        named
+            .lowest
+            .as_ref()
+            .map_or_else(|| "0".into(), |(_, text)| text.clone()),
     )];
     for (at, (fixed, text)) in patched.iter().enumerate() {
         events.push(Event::Fixed(text.clone()));
@@ -135,63 +143,100 @@ fn events(vulnerability: &RepositoryVulnerability) -> Option<(Vec<Event>, Vec<Pa
             }
         }
     }
-    Some((
-        events,
-        patched.into_iter().map(|(fixed, _)| fixed).collect(),
-    ))
+    let patched = patched.into_iter().map(|(fixed, _)| fixed).collect();
+    Some((named, events, patched))
 }
 
-/// The lowest release `range` names as affected, `None` inside for no lower
-/// bound. The outer `None` is a range that isn't comparisons, or one that
-/// reaches past `last`, the last fix. `>` is read as `>=`.
-#[allow(clippy::option_option)]
-fn introduced(range: &str, last: &Parsed) -> Option<Option<(Parsed, String)>> {
-    let mut lowest: Option<(Parsed, String)> = None;
-    let mut unbounded = false;
-    // A lower bound waiting for the upper one that closes it.
-    let mut open = false;
-    let mut rest = range.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    while !rest.is_empty() {
-        let (operator, after) = rest.split_at(
-            rest.find(|c| !matches!(c, '<' | '>' | '='))
-                .unwrap_or(rest.len()),
-        );
-        let after = after.trim_start();
-        let (text, after) = after.split_at(
-            after
-                .find(|c: char| c.is_whitespace() || matches!(c, ',' | '<' | '>' | '='))
-                .unwrap_or(after.len()),
-        );
-        let (bound, text) = release(text)?;
-        let below = SCHEME.order(&bound, last);
-        let (lower, reaches_last) = match operator {
-            ">" | ">=" | "=>" => (true, false),
-            "<" => (false, below == Ordering::Greater),
-            "<=" | "=<" => (false, below != Ordering::Less),
-            "" | "=" | "==" => (true, below != Ordering::Less),
-            _ => return None,
-        };
-        if reaches_last {
+/// The releases an affected range's text names, from its outermost bounds.
+struct Named {
+    /// The lowest, and its text; `None` for no lower bound.
+    lowest: Option<(Parsed, String)>,
+    /// The highest, and whether it is affected itself; `None` for no upper
+    /// bound.
+    highest: Option<(Parsed, bool)>,
+    /// The bounds of `>`, which are not affected themselves.
+    excluded: Vec<Parsed>,
+}
+impl Named {
+    /// Reads `range`; `None` when it isn't comparisons, or reaches past
+    /// `last`, the last fix.
+    fn read(range: &str, last: &Parsed) -> Option<Self> {
+        let mut lowest: Option<(Parsed, String)> = None;
+        let mut highest: Option<(Parsed, bool)> = None;
+        let mut excluded = Vec::new();
+        let mut unbounded = false;
+        // A lower bound waiting for the upper one that closes it.
+        let mut open = false;
+        let mut rest = range.trim_start();
+        if rest.is_empty() {
             return None;
         }
-        if lower {
-            if lowest
-                .as_ref()
-                .is_none_or(|(l, _)| SCHEME.order(&bound, l) == Ordering::Less)
+        while !rest.is_empty() {
+            let (operator, after) = rest.split_at(
+                rest.find(|c| !matches!(c, '<' | '>' | '='))
+                    .unwrap_or(rest.len()),
+            );
+            let after = after.trim_start();
+            let (text, after) = after.split_at(
+                after
+                    .find(|c: char| c.is_whitespace() || matches!(c, ',' | '<' | '>' | '='))
+                    .unwrap_or(after.len()),
+            );
+            let (bound, text) = release(text)?;
+            let (lower, upper, inclusive) = match operator {
+                ">" => (true, false, false),
+                ">=" | "=>" => (true, false, true),
+                "<" => (false, true, false),
+                "<=" | "=<" => (false, true, true),
+                "" | "=" | "==" => (true, true, true),
+                _ => return None,
+            };
+            if upper {
+                match SCHEME.order(&bound, last) {
+                    Ordering::Greater => return None,
+                    Ordering::Equal if inclusive => return None,
+                    _ => {}
+                }
+                if highest
+                    .as_ref()
+                    .is_none_or(|(h, _)| SCHEME.order(&bound, h) == Ordering::Greater)
+                {
+                    highest = Some((bound.clone(), inclusive));
+                }
+                unbounded |= !lower && !open;
+            } else if !inclusive {
+                excluded.push(bound.clone());
+            }
+            open = !upper;
+            if lower
+                && lowest
+                    .as_ref()
+                    .is_none_or(|(l, _)| SCHEME.order(&bound, l) == Ordering::Less)
             {
                 lowest = Some((bound, text));
             }
-            open = operator.contains('>');
-        } else {
-            unbounded |= !open;
-            open = false;
+            rest = after.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
         }
-        rest = after.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        Some(Self {
+            lowest: lowest.filter(|_| !unbounded),
+            highest: highest.filter(|_| !open),
+            excluded,
+        })
     }
-    Some(lowest.filter(|_| !unbounded))
+    /// Whether `version` is within the outermost upper bound, and not on a
+    /// bound the text leaves out.
+    fn covers(&self, version: &Parsed) -> bool {
+        self.highest.as_ref().is_none_or(|(highest, inclusive)| {
+            match SCHEME.order(version, highest) {
+                Ordering::Less => true,
+                Ordering::Equal => *inclusive,
+                Ordering::Greater => false,
+            }
+        }) && !self
+            .excluded
+            .iter()
+            .any(|bound| SCHEME.order(version, bound) == Ordering::Equal)
+    }
 }
 
 /// A release number as an advisory writes it, `v3.5.0`, `v.3.5.0` or
@@ -216,7 +261,7 @@ mod tests {
 
     /// Whether `version` is affected, by a product's two texts.
     fn affected(range: &str, patched: &str, version: &str) -> Option<bool> {
-        let (events, _) = events(&RepositoryVulnerability {
+        let (_, events, _) = events(&RepositoryVulnerability {
             affected: range.into(),
             patched: patched.into(),
         })?;
@@ -283,6 +328,30 @@ mod tests {
                 expected,
                 "{version} in {range:?}, fixed in {patched:?}"
             );
+        }
+    }
+
+    /// A version past the text's last bound, or on a bound it leaves out,
+    /// isn't claimed as affected, even below the fix.
+    #[test]
+    fn the_tag_in_use_must_be_inside_the_text() {
+        for (range, patched, current, covered) in [
+            ("<= 3.4.0", "3.5.0", "3.4.0", true),
+            ("<= 3.4.0", "3.5.0", "3.4.1", false),
+            ("3.4.0", "3.5.0", "3.4.1", false),
+            ("< 1.2.3", "1.2.3, 2.0.1", "1.9.0", false),
+            ("< 1.2.3, < 2.0.1", "1.2.3, 2.0.1", "1.9.0", true),
+            ("> 1.0.0", "2.0.0", "1.0.0", false),
+            ("> 1.0.0", "2.0.0", "1.5.0", true),
+            ("<= 1.4.0, >= 1.6.0", "2.0.0", "1.9.0", true),
+        ] {
+            let (named, ..) = events(&RepositoryVulnerability {
+                affected: range.into(),
+                patched: patched.into(),
+            })
+            .unwrap();
+            let version = SCHEME.parse(current).unwrap();
+            assert_eq!(named.covers(&version), covered, "{current} in {range:?}");
         }
     }
 }

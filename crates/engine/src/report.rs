@@ -345,10 +345,10 @@ impl Engine {
                     continue;
                 };
                 let fixes = patchula_lookup::fixes(&dep.dependency, query, found, target);
-                // Those an image's SBOMs verified stay beside them.
+                // Those an image's SBOMs gave it stay beside them.
                 proposal
                     .fixes
-                    .retain(|id| image_advisories.iter().any(|a| a.id == *id));
+                    .retain(|id| !found.iter().any(|a| a.id == *id));
                 if !fixes.is_empty() {
                     security_label(&mut proposal.policy, label);
                 }

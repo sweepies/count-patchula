@@ -138,7 +138,8 @@ advisories. A newer tag that fixes one is a security update like any other.
 Maintainers write the affected and fixed versions by hand, about the project
 rather than the image. An advisory counts only when:
 
-- both are plain version comparisons, such as `<= 3.4.0` fixed in `3.5.0`;
+- both are plain version comparisons, such as `<= 3.4.0` fixed in `3.5.0`,
+  and the affected ones cover the tag in use;
 - a fixed version is also a tag of the image. Two images released together
   from one repository can both match an advisory about one of them;
 - the tag in use names one release. `3` doesn't when the image also has
