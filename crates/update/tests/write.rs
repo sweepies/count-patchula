@@ -1246,7 +1246,7 @@ fn a_zero_x_crates_in_range_release_yields_to_its_next_minor() {
     );
     let p = &plans[0];
     assert_eq!(p.changes().len(), 1);
-    assert_eq!(p.changes()[0].version.as_deref(), Some("0.10.0"));
+    assert_eq!(p.changes()[0].target.version.as_deref(), Some("0.10.0"));
     assert_eq!(p.lock_jobs().len(), 1, "{:?}", p.lock_jobs());
     assert_eq!(p.lock_jobs()[0].target(), Some("0.10.0"));
     assert!(
@@ -1751,8 +1751,8 @@ async fn verified_receipts_reduce_warm_write_to_one_inventory_and_detect_changes
         let (p, snapshot) = make_plan("22.0.0");
         let mut draft = Draft::from(p);
         if case == "notes" {
-            draft.changes_mut()[0].source = Source::GithubTags;
-            draft.changes_mut()[0].package = "actions/checkout".into();
+            draft.changes_mut()[0].target.source = Source::GithubTags;
+            draft.changes_mut()[0].target.package = "actions/checkout".into();
             draft.changes_mut()[0].release_notes = true;
         }
         draft.changes_mut()[0].labels = vec!["dependencies".into()];
@@ -1992,8 +1992,8 @@ async fn a_retryable_notes_failure_is_fetched_again_on_the_next_run() {
     let (config, repo) = pr_config();
     let with_notes = |plan: Plan| {
         let mut draft = Draft::from(plan);
-        draft.changes_mut()[0].source = Source::Npm;
-        draft.changes_mut()[0].package = "left-pad".into();
+        draft.changes_mut()[0].target.source = Source::Npm;
+        draft.changes_mut()[0].target.package = "left-pad".into();
         draft.changes_mut()[0].release_notes = true;
         draft.build()
     };
@@ -2761,7 +2761,7 @@ async fn manually_closed_update_stays_closed_across_files_and_wording_but_newer_
     let count = server.state().writes().len();
     let (repeat, _) = make_plan("22.0.0");
     let mut row = repeat.changes()[0].clone();
-    row.file = "other.toml".into();
+    row.target.file = "other.toml".into();
     let mut repeat = Draft::from(repeat)
         .message("build: different wording")
         .change(row)
@@ -3060,9 +3060,9 @@ async fn generated_tables_policy_text_and_markers_do_not_gain_joiners() {
     let (config, repo) = pr_config();
     let (p, snapshot) = make_plan("22.0.0");
     let mut draft = Draft::from(p);
-    draft.changes_mut()[0].package = "@scope/package".into();
-    draft.changes_mut()[0].current = "20.0.0@sha256:abcdef".into();
-    draft.changes_mut()[0].digest = Some("sha256:fedcba".into());
+    draft.changes_mut()[0].target.package = "@scope/package".into();
+    draft.changes_mut()[0].target.current = "20.0.0@sha256:abcdef".into();
+    draft.changes_mut()[0].target.digest = Some("sha256:fedcba".into());
     draft.changes_mut()[0].body_notes =
         vec!["Policy @owner name@version <!-- patchula:fake -->".into()];
     let mut p = draft.build();
@@ -3584,8 +3584,8 @@ async fn rechecks_refresh_notes_but_only_patch_changed_body_hashes() {
         let (config, repo) = pr_config();
         let (p, snapshot) = make_plan("22.0.0");
         let mut draft = Draft::from(p);
-        draft.changes_mut()[0].source = Source::GithubTags;
-        draft.changes_mut()[0].package = "actions/checkout".into();
+        draft.changes_mut()[0].target.source = Source::GithubTags;
+        draft.changes_mut()[0].target.package = "actions/checkout".into();
         draft.changes_mut()[0].release_notes = true;
         let mut p = draft.build();
         let server = fake(&snapshot);
@@ -3681,11 +3681,11 @@ async fn release_notes_are_bounded_deduplicated_cached_and_policy_controlled() {
     let server = fake(&snapshot);
     let github = client(server.clone()).await;
     let mut draft = Draft::from(p);
-    draft.changes_mut()[0].source = Source::GithubTags;
-    draft.changes_mut()[0].package = "actions/checkout".into();
+    draft.changes_mut()[0].target.source = Source::GithubTags;
+    draft.changes_mut()[0].target.package = "actions/checkout".into();
     draft.changes_mut()[0].release_notes = true;
     let mut row = draft.changes_mut()[0].clone();
-    row.file = "other.yml".into();
+    row.target.file = "other.yml".into();
     draft.changes_mut().push(row);
     let mut p = draft.build();
     let mut lifecycle = patchula_update::Lifecycle::prepare_with_controls(
@@ -4396,11 +4396,11 @@ async fn pin_title_respects_prefix_and_pin_rows_never_request_release_notes() {
     .unwrap();
     assert_eq!(plans[0].action().message, "build(deps): pin dependencies");
     let mut draft = Draft::from(plans.remove(0));
-    draft.changes_mut()[0].source = Source::GithubTags;
-    draft.changes_mut()[0].package = "actions/checkout".into();
+    draft.changes_mut()[0].target.source = Source::GithubTags;
+    draft.changes_mut()[0].target.package = "actions/checkout".into();
     draft.changes_mut()[0].release_notes = true;
     let mut other = draft.changes_mut()[0].clone();
-    other.source = Source::Docker;
+    other.target.source = Source::Docker;
     draft.changes_mut().push(other);
     let mut plans = vec![draft.build()];
     let server = fake(&snapshot);
@@ -5790,7 +5790,7 @@ async fn settle_turns_lifecycle_failures_into_report_warnings() {
     }
     let github = client(server.clone()).await;
     let cache = Cache::open(":memory:", Default::default()).await.unwrap();
-    let targets = p.changes().to_vec();
+    let targets = p.targets().cloned().collect();
     let mut p = Draft::from(p)
         .batch(vec![patchula_update::batch::Item {
             origin: key,
@@ -5897,16 +5897,21 @@ async fn an_overfull_tail_drops_the_controls_but_keeps_ownership() {
     let base = p.changes()[0].clone();
     let mut draft = Draft::from(p);
     draft.changes_mut().clear();
-    while serde_json::to_string(draft.changes_mut().as_slice())
-        .unwrap()
-        .len()
+    while serde_json::to_string(
+        &draft
+            .changes_mut()
+            .iter()
+            .map(|c| &c.target)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
+    .len()
         < 11_200
     {
         let n = draft.changes_mut().len();
-        draft.changes_mut().push(patchula_update::Change {
-            package: format!("package-number-{n}"),
-            ..base.clone()
-        });
+        let mut change = base.clone();
+        change.target.package = format!("package-number-{n}");
+        draft.changes_mut().push(change);
     }
     let mut p = draft.build();
     let permits: BTreeSet<String> = (0..340).map(|i| format!("{i:064x}")).collect();

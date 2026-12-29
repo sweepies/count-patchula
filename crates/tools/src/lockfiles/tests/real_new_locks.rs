@@ -129,28 +129,17 @@ fn change(
     value: &str,
     version: &str,
 ) -> patchula_update::Change {
-    patchula_update::Change {
+    patchula_update::testing::planned(patchula_update::ReviewedTarget {
         registry: None,
         source,
         package: package.into(),
         file: file.into(),
         current: "1.0.0".into(),
-        current_version: Some("1.0.0".into()),
         value: Some(value.into()),
         version: Some(version.into()),
         digest: None,
         kind: patchula_words::Update::Major,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
-    }
+    })
 }
 
 /// The real Helm without the Count's runner: `helm dependency update` in

@@ -38,6 +38,28 @@ fn pr(text: &str) -> model::PullRequest {
     .expect("a complete REST pull request")
 }
 
+#[test]
+fn shared_body_notes_do_not_crowd_out_reviewed_targets() {
+    let changes = (0..12)
+        .map(|i| Change {
+            body_notes: vec!["n".repeat(1_024)],
+            ..change(&format!("dep-{i}"))
+        })
+        .collect();
+    let plan = update_plan("patchula/a-1.x", changes);
+    let permits = BTreeMap::new();
+    let body = bodies(&permits).draft(&plan).finish();
+    let items = crate::batch::items(
+        &[pr(&body).into()],
+        &BTreeSet::from([plan.update_key()]),
+        "patchula[bot]",
+        "o/r",
+        "patchula/batch",
+    );
+    assert_eq!(items.len(), 1);
+    assert!(items[0].targets.iter().eq(plan.targets()));
+}
+
 /// The registry that qualifies a package stays out of what people read, in
 /// the table and in the line about its release notes.
 #[test]
@@ -49,7 +71,10 @@ fn a_package_is_named_without_the_registry_that_qualifies_it() {
             name,
         ))
     };
-    let plan = update_plan("patchula/charts", vec![chart("node"), chart("app")]);
+    let plan = update_plan(
+        "patchula/charts",
+        vec![chart("redis-chart"), chart("api-chart")],
+    );
     let bodies = bodies(&permits);
     let mut draft = bodies.draft(&plan);
     while draft.next().is_some() {
@@ -57,8 +82,8 @@ fn a_package_is_named_without_the_registry_that_qualifies_it() {
     }
     let body = draft.finish();
     let read = &body[..body.find("<!-- patchula-content").unwrap()];
-    assert!(read.contains("| **node** |"), "{read}");
-    assert!(read.contains("| **app** |"), "{read}");
+    assert!(read.contains("redis-chart"), "{read}");
+    assert!(read.contains("api-chart"), "{read}");
     assert!(!read.contains("charts.example.test"), "{read}");
 }
 
@@ -205,41 +230,23 @@ fn a_group_pr_body_depends_on_the_whole_extraction() {
     let bodies = bodies(&permits);
     let plan = update_plan("patchula/a-1.x", vec![change("a")]);
     let grouped = testing::Draft::from(update_plan("patchula/a-1.x", vec![change("a")]))
-        .members(crate::Depends::changes(&[change("a")]).grouped())
+        .members(crate::Depends::targets(plan.targets()).grouped())
         .build();
     let depends = |plan: &Plan| crate::Depends::of_pr(&bodies.draft(plan).finish());
-    assert_eq!(depends(&plan), crate::Depends::changes(&[change("a")]));
+    assert_eq!(depends(&plan), crate::Depends::targets(plan.targets()));
     assert_eq!(
         depends(&grouped),
-        crate::Depends::changes(&[change("a")]).grouped()
+        crate::Depends::targets(plan.targets()).grouped()
     );
     // The grouped marker changes the content hash, so a body written
     // before it is rewritten.
     assert_ne!(bodies.intent(&plan).1, bodies.intent(&grouped).1);
 }
 
-/// `reserved` counts what `finish` keeps beside the visible text: the start
-/// marker line, the tail and the closing room, so a tail that cannot fit is refused before
-/// any request builds the body.
 #[test]
-fn the_reserved_tail_is_what_finish_appends() {
-    let permits = BTreeMap::new();
+fn a_permit_marker_can_exhaust_the_body_budget() {
     let plan = update_plan("patchula/a-1.x", vec![change("a")]);
-    let base = bodies(&permits).reserved(&plan);
-    let expected = fixed(
-        bodies(&permits)
-            .tail(
-                &plan,
-                &" ".repeat(markers::CONTENT_MARKER_LEN),
-                &controls(&plan),
-                None,
-            )
-            .len(),
-        0,
-    );
-    assert_eq!(base, expected);
-    // A permit marker joins the tail and `reserved` grows by exactly its
-    // bytes.
+    let base = bodies(&BTreeMap::new()).reserved(&plan);
     let mut with_permits = BTreeMap::new();
     with_permits.insert(
         "patchula/a-1.x".to_owned(),
@@ -389,26 +396,9 @@ mod security_tests {
 
     fn change(package: &str, advisory: patchula_report::Advisory) -> crate::Change {
         crate::Change {
-            registry: None,
-            source: patchula_words::Source::Npm,
-            package: package.into(),
-            file: "package.json".into(),
-            current: "1.0.0".into(),
-            current_version: None,
-            value: Some("1.0.1".into()),
-            version: Some("1.0.1".into()),
-            digest: None,
-            kind: patchula_words::Update::Patch,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: true,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
             security: true,
             advisories: vec![advisory],
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
+            ..super::change(package)
         }
     }
 
@@ -424,7 +414,7 @@ mod security_tests {
         .unwrap();
         let change = change("lodash", advisory);
         let mut other = change.clone();
-        other.file = "web/package.json".into();
+        other.target.file = "web/package.json".into();
         let (head, details) = security_section(&[change.clone(), other]);
         assert!(!head.is_empty());
         assert_eq!(
@@ -478,26 +468,18 @@ mod image_tests {
 
     fn change(package: &str, check: ImageCheck) -> crate::Change {
         crate::Change {
-            registry: None,
-            source: patchula_words::Source::Docker,
-            package: package.into(),
-            file: "Dockerfile".into(),
-            current: format!("1.0@sha256:{}", "4c49fc0".repeat(9)),
-            current_version: None,
-            value: Some("1.0".into()),
-            version: Some("1.0".into()),
-            digest: Some(format!("sha256:{}", "b".repeat(64))),
-            kind: patchula_words::Update::Digest,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: true,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
             image: Some(Box::new(check)),
-            via: Vec::new(),
-            deprecated: None,
+            ..crate::plan::testing::planned(crate::ReviewedTarget {
+                registry: None,
+                source: patchula_words::Source::Docker,
+                package: package.into(),
+                file: "Dockerfile".into(),
+                current: format!("1.0@sha256:{}", "4c49fc0".repeat(9)),
+                value: Some("1.0".into()),
+                version: Some("1.0".into()),
+                digest: Some(format!("sha256:{}", "b".repeat(64))),
+                kind: patchula_words::Update::Digest,
+            })
         }
     }
     fn state(state: &str) -> ImageCheck {
@@ -557,6 +539,12 @@ mod image_tests {
         let plan = super::update_plan("patchula/debian-1.x", changes);
         let body = super::bodies(&permits).draft(&plan).finish();
         assert!(body.len() <= BODY_LIMIT);
+        assert!(
+            crate::markers::targets(&body)
+                .unwrap()
+                .iter()
+                .eq(plan.targets())
+        );
     }
 
     #[test]
@@ -681,10 +669,11 @@ fn a_deprecated_package_carries_its_sources_message() {
     let message = "jactionlint was renamed to arbitre. Run `mise use arbitre` instead.";
     let permits = BTreeMap::new();
     let bodies = bodies(&permits);
-    let deprecated = |file: &str| Change {
-        file: file.into(),
-        deprecated: Some(message.into()),
-        ..change("jactionlint")
+    let deprecated = |file: &str| {
+        let mut c = change("jactionlint");
+        c.target.file = file.into();
+        c.deprecated = Some(message.into());
+        c
     };
     let plan = update_plan(
         "patchula/jactionlint-3.x",

@@ -4,7 +4,7 @@
 //! returns its updates to individual PRs.
 use crate::error::PlanError;
 use crate::markers;
-use crate::{Change, Inventory, Plan, Planning, pull_requests};
+use crate::{Inventory, Plan, Planning, ReviewedTarget, pull_requests};
 use futures_util::stream::{self, StreamExt};
 use patchula_config::Registry;
 use patchula_github::{
@@ -46,7 +46,7 @@ pub struct Item {
     pub origin: String,
     pub number: Option<u64>,
     pub title: String,
-    pub targets: Vec<Change>,
+    pub targets: Vec<ReviewedTarget>,
     /// Whether the item's source PR was a group PR, whose membership was
     /// read from the extraction: the batch PR then depends on the whole
     /// extraction too.
@@ -58,7 +58,7 @@ pub struct Item {
     pub green: Option<GreenProof>,
 }
 
-fn overlaps(item: &Item, targets: &[Change]) -> bool {
+fn overlaps(item: &Item, targets: &[ReviewedTarget]) -> bool {
     item.targets.iter().any(|a| {
         targets.iter().any(|b| {
             a.touches(
@@ -110,10 +110,9 @@ pub fn items(
             continue;
         }
         let body = pull_requests::body(&t.pr);
-        let (Some(origin), Some(targets)) = (
-            pull_requests::marker_update(body),
-            markers::section_json::<Vec<Change>>(body, markers::TARGETS, markers::PAYLOAD),
-        ) else {
+        let (Some(origin), Some(targets)) =
+            (pull_requests::marker_update(body), markers::targets(body))
+        else {
             continue;
         };
         let ticked = dashboard_batch.contains(&origin)
@@ -537,11 +536,11 @@ mod tests {
     use patchula_manager::Dependency;
     use serde_json::json;
 
-    fn change(package: &str, value: &str) -> Change {
-        Change {
+    fn change(package: &str, value: &str) -> ReviewedTarget {
+        ReviewedTarget {
             value: Some(value.into()),
             version: Some(value.into()),
-            ..crate::plan::testing::change(package)
+            ..crate::plan::testing::target(package)
         }
     }
     fn pr(number: u64, branch: &str, body: String) -> pull_requests::Tracked {
@@ -557,7 +556,7 @@ mod tests {
             .expect("a complete REST pull request"),
         )
     }
-    fn update_body(key: &str, targets: &[Change], ticked: bool) -> String {
+    fn update_body(key: &str, targets: &[ReviewedTarget], ticked: bool) -> String {
         format!(
             "{}\n- [{}] Add to the batch PR. This one closes and the update moves there. {}\n<!-- patchula:{{\"version\":1,\"identity\":\"{}\",\"update\":\"{key}\"}} -->\n",
             markers::hidden(markers::TARGETS, &targets),
@@ -592,7 +591,7 @@ mod tests {
             "b".repeat(64),
             "c".repeat(64)
         );
-        let whole = crate::Depends::changes(&[change("a", "1.2.0")]).grouped();
+        let whole = crate::Depends::targets(&[change("a", "1.2.0")]).grouped();
         assert_eq!(crate::Depends::of_pr(&body), whole);
         let plan = crate::plan::testing::Draft::new(crate::plan::testing::action("patchula/batch"))
             .batch(items)
@@ -670,7 +669,7 @@ mod tests {
             files: Vec::new(),
         })
         .identity(branch)
-        .change(target)
+        .change(crate::plan::testing::planned(target))
         .lockfiles_ready(true)
         .build()
     }
@@ -721,7 +720,11 @@ mod tests {
                 pr(
                     n,
                     &p.action().branch,
-                    update_body(&p.update_key(), p.changes(), true),
+                    update_body(
+                        &p.update_key(),
+                        &p.targets().cloned().collect::<Vec<_>>(),
+                        true,
+                    ),
                 )
             })
             .collect();
@@ -816,6 +819,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewed_target_on_an_open_pr_survives_a_release() {
+        // A marker written by 0.18 also carried the PR policy.
+        let body = format!(
+            r#"<!-- patchula-targets:[{{"source":"npm","package":"lodash","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}}] -->
+{}"#,
+            markers::ownership(&markers::Marker::new("a".repeat(64), "b".repeat(64)))
+        );
+        let reviewed = items(
+            &[pr(1, "patchula/lodash-1.x", body)],
+            &BTreeSet::from(["b".repeat(64)]),
+            "bot",
+            "o/r",
+            "patchula/batch",
+        );
+        assert_eq!(reviewed[0].targets, [change("lodash", "1.2.0")]);
+    }
+
+    #[test]
     fn markers_cannot_be_closed_early_or_forged_by_values() {
         let marker = markers::hidden(
             markers::TARGETS,
@@ -823,7 +844,7 @@ mod tests {
         );
         assert_eq!(marker.matches("-->").count(), 1);
         assert_eq!(marker.matches("<!--").count(), 1);
-        let parsed: Vec<Change> =
+        let parsed: Vec<ReviewedTarget> =
             markers::hidden_json(&marker, markers::TARGETS, markers::PAYLOAD).unwrap();
         assert_eq!(parsed[0].package, "evil--><!-- patchula:x");
     }

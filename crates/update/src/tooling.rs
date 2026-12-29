@@ -435,7 +435,7 @@ pub fn apply(
                 .files
                 .iter()
                 .map(|f| f.path.as_str())
-                .chain(plan.changes().iter().map(|c| c.file.as_str()))
+                .chain(plan.targets().map(|c| c.file.as_str()))
                 .collect();
             let mut holding = Vec::new();
             if evidence.branch_checks == Some(false)
@@ -745,21 +745,7 @@ mod tests {
         })
         .identity(branch)
         .change(crate::Change {
-            registry: None,
-            source: patchula_words::Source::Npm,
-            package: "lodash".into(),
-            file: "app/package.json".into(),
-            current: "4.17.20".into(),
-            current_version: Some("4.17.20".into()),
-            value: Some("4.17.21".into()),
-            version: Some("4.17.21".into()),
-            digest: None,
-            kind: patchula_words::Update::Patch,
             merge: true,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
             security: advisory,
             advisories: advisory
                 .then(|| patchula_report::Advisory {
@@ -772,9 +758,10 @@ mod tests {
                 })
                 .into_iter()
                 .collect(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
+            ..crate::plan::testing::planned(crate::ReviewedTarget {
+                file: "app/package.json".into(),
+                ..crate::plan::testing::target("lodash")
+            })
         })
         .lockfiles_ready(true)
         .build()

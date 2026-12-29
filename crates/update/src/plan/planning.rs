@@ -1141,33 +1141,22 @@ fn a_branch_with_a_security_fix_takes_its_commit_prefix() {
     }
 }
 
-fn cargo_change(package: &str, current: &str, version: &str) -> crate::plan::Change {
-    crate::plan::Change {
+fn cargo_target(package: &str, current: &str, version: &str) -> crate::ReviewedTarget {
+    crate::ReviewedTarget {
         registry: None,
         source: patchula_words::Source::Crates,
         package: package.into(),
         file: "Cargo.toml".into(),
         current: current.into(),
-        current_version: None,
         value: None,
         version: Some(version.into()),
         digest: None,
         kind: patchula_words::Update::Patch,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     }
 }
 
 /// One batch item carrying `targets`, as a ticked PR's marker held them.
-fn batched(targets: Vec<crate::plan::Change>) -> Vec<crate::batch::Item> {
+fn batched(targets: Vec<crate::ReviewedTarget>) -> Vec<crate::batch::Item> {
     vec![crate::batch::Item {
         origin: "o".repeat(64),
         number: None,
@@ -1214,7 +1203,7 @@ fn a_batched_lock_only_target_is_complete_once_the_lock_holds_the_release() {
                 &snapshot(&files),
             )
             .unwrap(),
-            batched(vec![cargo_change("zstd-sys", "2", version)]),
+            batched(vec![cargo_target("zstd-sys", "2", version)]),
             false,
             None,
             monday(),
@@ -1290,27 +1279,16 @@ fn a_batch_moves_every_declaration_of_a_dependency_in_a_file() {
         .filter(|d| d.package == "actions/checkout")
         .collect::<Vec<_>>();
     assert_eq!(dependencies.len(), 3, "{dependencies:?}");
-    let target = crate::plan::Change {
+    let target = crate::ReviewedTarget {
         registry: None,
         source: dependencies[0].source,
         package: dependencies[0].package.clone(),
         file: ".github/workflows/ci.yml".into(),
         current: dependencies[0].current.clone(),
-        current_version: None,
         value: Some("v4.2.0".into()),
         version: Some("4.2.0".into()),
         digest: None,
         kind: patchula_words::Update::Minor,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1353,28 +1331,17 @@ fn a_batch_moves_both_copies_of_a_moved_pkl_release_uri() {
         .unwrap()
         .dependencies;
     assert_eq!(dependencies.len(), 2, "{dependencies:?}");
-    let target = crate::plan::Change {
+    let target = crate::ReviewedTarget {
         registry: None,
         source: dependencies[0].source,
         package: dependencies[0].package.clone(),
         file: "hk.pkl".into(),
         // The PR moved 2.9.0; the base has since reached 2.10.0.
         current: "2.9.0".into(),
-        current_version: None,
         value: Some("2.11.1".into()),
         version: Some("2.11.1".into()),
         digest: None,
         kind: patchula_words::Update::Minor,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1410,27 +1377,16 @@ fn a_batch_leaves_disagreeing_declarations_alone() {
         .unwrap()
         .dependencies;
     assert_eq!(dependencies.len(), 4, "{dependencies:?}");
-    let target = crate::plan::Change {
+    let target = crate::ReviewedTarget {
         registry: None,
         source: dependencies[0].source,
         package: dependencies[0].package.clone(),
         file: "hk.pkl".into(),
         current: "2.9.0".into(),
-        current_version: None,
         value: Some("2.11.1".into()),
         version: Some("2.11.1".into()),
         digest: None,
         kind: patchula_words::Update::Minor,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -1509,7 +1465,7 @@ fn a_batch_keeps_a_security_fixs_cooldown_on_its_job() {
             &snapshot(&files),
         )
         .unwrap(),
-        batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
+        batched(vec![cargo_target("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
         monday(),
@@ -1580,7 +1536,7 @@ fn a_batched_fix_waits_only_what_security_apply_says() {
             &snapshot(&files),
         )
         .unwrap(),
-        batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
+        batched(vec![cargo_target("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
         monday(),
@@ -1650,7 +1606,7 @@ fn a_batched_routine_update_keeps_the_routine_wait() {
             &snapshot(&files),
         )
         .unwrap(),
-        batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
+        batched(vec![cargo_target("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
         monday(),
@@ -1722,7 +1678,7 @@ fn a_batched_minor_waits_as_a_minor_not_the_strictest_kind() {
             metadata: None,
         }],
     });
-    let mut change = cargo_change("tokio", "1.39.0", "1.40.0");
+    let mut change = cargo_target("tokio", "1.39.0", "1.40.0");
     change.kind = patchula_words::Update::Minor;
     let plan = crate::plan::batch_plan(
         &repo,
@@ -1836,7 +1792,7 @@ fn a_batched_fix_keeps_its_advisories() {
             &snapshot(&files),
         )
         .unwrap(),
-        batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
+        batched(vec![cargo_target("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
         monday(),
@@ -1846,7 +1802,7 @@ fn a_batched_fix_keeps_its_advisories() {
     let change = plan
         .changes()
         .iter()
-        .find(|change| change.package == "tokio")
+        .find(|change| change.target.package == "tokio")
         .expect("a tokio change");
     assert_eq!(
         change
@@ -1992,15 +1948,15 @@ fn a_grouped_branch_with_a_transitive_fix_plans_only_the_fix() {
     assert!(
         changes
             .iter()
-            .all(|change| change.kind != patchula_words::Update::Major),
+            .all(|change| change.target.kind != patchula_words::Update::Major),
         "{changes:?}"
     );
     let fix = changes
         .iter()
-        .find(|change| change.package == "time")
+        .find(|change| change.target.package == "time")
         .expect("a time change");
-    assert_eq!(fix.version.as_deref(), Some("0.3.23"));
-    assert!(fix.lock_only(), "{fix:?}");
+    assert_eq!(fix.target.version.as_deref(), Some("0.3.23"));
+    assert!(fix.target.lock_only(), "{fix:?}");
     assert_eq!(
         fix.advisories
             .iter()
@@ -2025,27 +1981,16 @@ fn a_batch_drops_a_target_older_than_the_current_version() {
         .extract(&patchula_manager::all_read(&files))
         .unwrap()
         .dependencies;
-    let target = |version: &str| crate::plan::Change {
+    let target = |version: &str| crate::ReviewedTarget {
         registry: None,
         source: dependencies[0].source,
         package: dependencies[0].package.clone(),
         file: "mise.toml".into(),
         current: "24.21.0".into(),
-        current_version: None,
         value: Some(version.into()),
         version: Some(version.into()),
         digest: None,
         kind: patchula_words::Update::Minor,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     };
     let batch = |version: &str| {
         crate::plan::batch_plan(
@@ -2094,7 +2039,7 @@ fn a_batch_measures_targets_against_the_locked_release() {
         .unwrap()
         .dependencies;
     assert_eq!(dependencies[0].resolved.as_deref(), Some("1.40.0"));
-    let batch = |change: crate::plan::Change| {
+    let batch = |change: crate::ReviewedTarget| {
         crate::plan::batch_plan(
             &repo(),
             &Planning::new(
@@ -2111,13 +2056,13 @@ fn a_batch_measures_targets_against_the_locked_release() {
         .unwrap()
     };
     // A lockfile-only target behind the lock.
-    assert!(batch(cargo_change("tokio", "^1.40", "1.39.0")).is_none());
+    assert!(batch(cargo_target("tokio", "^1.40", "1.39.0")).is_none());
     // A ranged declaration names no version; its locked release still counts.
-    let mut ranged = cargo_change("tokio", "^1.39", "1.39.0");
+    let mut ranged = cargo_target("tokio", "^1.39", "1.39.0");
     ranged.value = Some("^1.39".into());
     assert!(batch(ranged).is_none());
     // A newer lockfile-only target is still batched.
-    assert!(batch(cargo_change("tokio", "^1.40", "1.41.0")).is_some());
+    assert!(batch(cargo_target("tokio", "^1.40", "1.41.0")).is_some());
 }
 
 const NIXPKGS: &str = "1111111111111111111111111111111111111111";
@@ -2620,27 +2565,16 @@ mod goldens {
             .into_iter()
             .filter(|d| d.package == "actions/checkout")
             .collect::<Vec<_>>();
-        let target = crate::plan::Change {
+        let target = crate::ReviewedTarget {
             registry: None,
             source: dependencies[0].source,
             package: dependencies[0].package.clone(),
             file: ".github/workflows/ci.yml".into(),
             current: dependencies[0].current.clone(),
-            current_version: None,
             value: Some("v4.2.0".into()),
             version: Some("4.2.0".into()),
             digest: None,
             kind: patchula_words::Update::Minor,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
         };
         let plan = crate::plan::batch_plan(
             &repo(),
@@ -3022,7 +2956,7 @@ fn a_rule_error_holds_a_batched_cargo_job() {
             &snapshot(&files),
         )
         .unwrap(),
-        batched(vec![cargo_change("tokio", "1.39.0", "1.40.0")]),
+        batched(vec![cargo_target("tokio", "1.39.0", "1.40.0")]),
         false,
         None,
         monday(),
@@ -3180,7 +3114,7 @@ fn cargo_workspace() -> BTreeMap<String, String> {
 const SERDE: [&str; 3] = ["1.0.0", "1.0.5", "2.0.0"];
 /// The files each plan's changes name, sorted.
 fn changed_files(plan: &Plan) -> BTreeSet<&str> {
-    plan.changes().iter().map(|c| c.file.as_str()).collect()
+    plan.targets().map(|c| c.file.as_str()).collect()
 }
 fn rule(files: &str, apply: serde_json::Value) -> patchula_config::Rule {
     serde_json::from_value(serde_json::json!({
@@ -3232,7 +3166,11 @@ fn a_workspace_root_entry_moves_its_members_on_one_branch() {
     );
     // Every member moves to the root entry's target.
     for change in plan.changes() {
-        assert_eq!(change.version.as_deref(), Some("2.0.0"), "{change:?}");
+        assert_eq!(
+            change.target.version.as_deref(),
+            Some("2.0.0"),
+            "{change:?}"
+        );
     }
     assert!(plan.lock_jobs().iter().all(|job| job.directory.is_empty()));
     assert!(!plan.lock_jobs().is_empty());
@@ -3405,13 +3343,13 @@ fn a_batch_moves_an_inherited_reference_through_its_root_entry() {
         .extract(&patchula_manager::all_read(&files))
         .unwrap()
         .dependencies;
-    let target = |file: &str| crate::plan::Change {
+    let target = |file: &str| crate::ReviewedTarget {
         file: file.into(),
         current: "1.0".into(),
         value: Some("2.0".into()),
         version: Some("2.0.0".into()),
         kind: patchula_words::Update::Major,
-        ..cargo_change("serde", "1.0", "2.0.0")
+        ..cargo_target("serde", "1.0", "2.0.0")
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -3593,13 +3531,13 @@ fn a_batch_drops_a_member_whose_root_target_left() {
         .extract(&patchula_manager::all_read(&files))
         .unwrap()
         .dependencies;
-    let target = |file: &str, current: &str| crate::plan::Change {
+    let target = |file: &str, current: &str| crate::ReviewedTarget {
         file: file.into(),
         current: current.into(),
         value: Some("2.0".into()),
         version: Some("2.0.0".into()),
         kind: patchula_words::Update::Major,
-        ..cargo_change("serde", current, "2.0.0")
+        ..cargo_target("serde", current, "2.0.0")
     };
     let plan = crate::plan::batch_plan(
         &repo(),
@@ -3658,7 +3596,7 @@ fn assert_controls_match(
                     .map(|plan| crate::PlanControl {
                         branch: plan.action().branch.clone(),
                         update_key: plan.update_key(),
-                        changes: plan.changes().to_vec(),
+                        targets: plan.targets().cloned().collect(),
                     })
                     .collect();
                 assert_eq!(controls, expected);

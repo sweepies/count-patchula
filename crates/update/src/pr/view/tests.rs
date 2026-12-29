@@ -65,14 +65,13 @@ fn plan_on(branch: &str, package: &str, value: &str) -> Plan {
         repository: REPO.into(),
         ..testing::action(branch)
     })
-    .change(Change {
+    .change(testing::planned(crate::ReviewedTarget {
         source: Source::Crates,
         file: "Cargo.toml".into(),
         value: Some(value.into()),
         version: Some(value.into()),
-        release_notes: false,
-        ..testing::change(package)
-    })
+        ..testing::target(package)
+    }))
     .build()
 }
 
@@ -429,7 +428,7 @@ fn skip_pr_limits_admits_a_plan_whose_changes_all_opt_in() {
 fn routine_image_findings_obey_both_pr_limits() {
     let plan = |branch: &str, security: bool| {
         let mut change = testing::change(branch);
-        change.source = patchula_words::Source::Docker;
+        change.target.source = patchula_words::Source::Docker;
         change.security = security;
         let advisory = serde_json::json!({
             "id": "GHSA-example", "url": "https://example.com/advisory", "severity": "moderate"

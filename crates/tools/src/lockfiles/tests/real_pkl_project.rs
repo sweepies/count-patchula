@@ -400,28 +400,17 @@ async fn plan(
     let runner = test_runner(temp.path(), executor).with_registries(entries);
     let mut snapshot = snapshot(files);
     let config = config();
-    let change = patchula_update::Change {
+    let change = patchula_update::testing::planned(patchula_update::ReviewedTarget {
         registry: None,
         source: Source::Pkl,
         package: package.into(),
         file: "config/PklProject".into(),
         current: "1.0.0".into(),
-        current_version: Some("1.0.0".into()),
         value: Some(target.into()),
         version: Some(target.into()),
         digest,
         kind: patchula_words::Update::Minor,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
-    };
+    });
     let mut p = Draft::new(BranchAction {
         repository: "demo/app".into(),
         branch: "patchula/pkl".into(),

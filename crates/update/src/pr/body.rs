@@ -98,7 +98,7 @@ impl Row<'_> {
     fn render(&self, link: Option<&Link>) -> String {
         let name = format!(
             "**{}**",
-            cell(package_name(&self.first.package))
+            cell(package_name(&self.first.target.package))
                 .replace('[', "\\[")
                 .replace(']', "\\]")
         );
@@ -108,7 +108,7 @@ impl Row<'_> {
         };
         let range = format!(
             "{}&nbsp;→&nbsp;{}",
-            code_cell(&self.first.current),
+            code_cell(&self.first.target.current),
             code_cell(&self.target)
         );
         let range = match link.and_then(|l| l.compare.as_deref()) {
@@ -123,7 +123,7 @@ impl Row<'_> {
         let files: Vec<_> = self.files.iter().map(|f| code_cell(f)).collect();
         format!(
             "| {package} | {range} | <kbd>{}</kbd>{security} | {}{} |\n",
-            cell(self.first.kind.as_str()),
+            cell(self.first.target.kind.as_str()),
             files.join("<br>"),
             pulled_in_by(&self.via)
         )
@@ -156,25 +156,26 @@ fn rows(changes: &[Change]) -> Vec<Row<'_>> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for c in changes {
         let target = crate::plan::with_digest(
-            c.value
+            c.target
+                .value
                 .as_deref()
-                .or(c.version.as_deref())
+                .or(c.target.version.as_deref())
                 .unwrap_or("unchanged"),
-            c.digest.as_deref(),
+            c.target.digest.as_deref(),
         );
         let security = c.security;
         match rows.iter_mut().find(|r| {
-            r.first.source == c.source
-                && r.first.registry == c.registry
-                && r.first.package == c.package
-                && r.first.current == c.current
+            r.first.target.source == c.target.source
+                && r.first.target.registry == c.target.registry
+                && r.first.target.package == c.target.package
+                && r.first.target.current == c.target.current
                 && r.target == target
-                && r.first.kind == c.kind
+                && r.first.target.kind == c.target.kind
         }) {
             Some(row) => {
                 row.security |= security;
-                if !row.files.contains(&c.file.as_str()) {
-                    row.files.push(&c.file);
+                if !row.files.contains(&c.target.file.as_str()) {
+                    row.files.push(&c.target.file);
                 }
                 row.via.extend(c.via.iter().map(String::as_str));
             }
@@ -182,7 +183,7 @@ fn rows(changes: &[Change]) -> Vec<Row<'_>> {
                 first: c,
                 target,
                 security,
-                files: vec![&c.file],
+                files: vec![&c.target.file],
                 via: c.via.iter().map(String::as_str).collect(),
             }),
         }
@@ -234,11 +235,11 @@ impl Bodies<'_> {
     /// — and the content marker hashing it, so an existing body can be
     /// reused when nothing it records changed.
     pub(crate) fn intent(&self, plan: &Plan) -> (String, String) {
-        let (intent, _, marker) = self.compose(plan);
+        let (intent, _, marker) = self.compose(plan, &controls(plan));
         (intent.text(&BTreeMap::new()), marker)
     }
     /// The intent in its parts, the batch section and the content marker.
-    fn compose<'a>(&self, plan: &'a Plan) -> (Intent<'a>, String, String) {
+    fn compose<'a>(&self, plan: &'a Plan, controls: &str) -> (Intent<'a>, String, String) {
         let mut text = tooling_section(plan.callouts());
         let (security, advisories) = security_section(plan.changes());
         let image = image_section(plan.changes());
@@ -330,13 +331,13 @@ impl Bodies<'_> {
             .iter()
             .map(|c| {
                 (
-                    &c.source,
-                    &c.package,
-                    &c.current,
+                    &c.target.source,
+                    &c.target.package,
+                    &c.target.current,
                     &c.current_version,
-                    &c.version,
-                    &c.value,
-                    &c.kind,
+                    &c.target.version,
+                    &c.target.value,
+                    &c.target.kind,
                     c.release_notes,
                 )
             })
@@ -349,17 +350,9 @@ impl Bodies<'_> {
             recheck_hashed(self.recheck),
             self.branch_permits.get(&plan.action().branch),
         );
-        // Only an advertised server, and the grouped marker beside a group
-        // PR's targets, join the hash, so bodies written without them keep
-        // their hash.
-        let grouped = plan.is_grouped().then_some(markers::GROUPED);
         let content_hash = hash(
-            &match (&self.server, grouped) {
-                (None, None) => serde_json::to_vec(&inputs),
-                (Some(url), None) => serde_json::to_vec(&(inputs, url)),
-                (server, Some(grouped)) => serde_json::to_vec(&(inputs, server, grouped)),
-            }
-            .expect("serializable body intent"),
+            &serde_json::to_vec(&(inputs, self.server, controls))
+                .expect("serializable body intent"),
         );
         let content_marker = format!("{}{content_hash} -->", markers::CONTENT);
         (intent, batch, content_marker)
@@ -409,8 +402,8 @@ impl Bodies<'_> {
     /// and each [`Draft::next`] names a release-notes fetch still worth its
     /// room. The caller fetches; the draft decides.
     pub(crate) fn draft<'a>(&'a self, plan: &'a Plan) -> Draft<'a> {
-        let (intent, batch, marker) = self.compose(plan);
         let controls = controls(plan);
+        let (intent, batch, marker) = self.compose(plan, &controls);
         let permit = self
             .branch_permits
             .get(&plan.action().branch)
@@ -497,13 +490,17 @@ fn fixed(tail: usize, batch: usize) -> usize {
 /// notes to show: pins, changes opted out of notes, targets without a
 /// version and packages from a private registry.
 pub(crate) fn notes_key(change: &Change) -> Option<(PackageId, String, String)> {
-    if change.kind == UpdateKind::Pin || !change.release_notes {
+    if change.target.kind == UpdateKind::Pin || !change.release_notes {
         return None;
     }
-    let target = change.version.as_ref().or(change.value.as_ref())?;
+    let target = change
+        .target
+        .version
+        .as_ref()
+        .or(change.target.value.as_ref())?;
     // A package from its own registry has no public release notes, and no
     // section saying so.
-    let id = change.id();
+    let id = change.target.id();
     if !id.is_public() {
         return None;
     }
@@ -512,7 +509,7 @@ pub(crate) fn notes_key(change: &Change) -> Option<(PackageId, String, String)> 
         change
             .current_version
             .as_ref()
-            .unwrap_or(&change.current)
+            .unwrap_or(&change.target.current)
             .clone(),
         target.clone(),
     ))
@@ -638,7 +635,7 @@ impl Draft<'_> {
         let missing = self.block_break();
         self.notes.push(missing, usize::MAX);
         let budget = self.notes.room(NOTES_SECTION_CAP);
-        let name = package_name(&change.package);
+        let name = package_name(&change.target.package);
         let section = match fetched {
             Fetched::Read(notes) => notes.render(name, self.naming, budget),
             Fetched::Lasting(None) => {
@@ -759,7 +756,7 @@ fn targets_marker(plan: &Plan) -> Option<String> {
     if plan.batch_items().is_some() || plan.is_maintenance() {
         return None;
     }
-    let targets = markers::hidden(markers::TARGETS, &plan.changes());
+    let targets = markers::hidden(markers::TARGETS, &plan.targets().collect::<Vec<_>>());
     (targets.len() <= TARGETS_CAP).then_some(targets)
 }
 /// Whether `plan` can join the batch PR: neither the batch PR itself nor
@@ -978,7 +975,7 @@ fn deprecation_section(changes: &[Change]) -> String {
     for change in changes {
         if let Some(message) = &change.deprecated {
             deprecated
-                .entry(package_name(&change.package))
+                .entry(package_name(&change.target.package))
                 .or_insert(message);
         }
     }
@@ -1020,7 +1017,7 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
                     advisory.severity.is_none(),
                     advisory.severity,
                     advisory.id.as_str(),
-                    package_name(&change.package),
+                    package_name(&change.target.package),
                 ))
                 .or_insert(advisory);
         }
@@ -1030,7 +1027,7 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
     }
     let mut packages: Vec<&str> = Vec::new();
     for change in changes {
-        let name = package_name(&change.package);
+        let name = package_name(&change.target.package);
         if !change.advisories.is_empty() && !packages.contains(&name) {
             packages.push(name);
         }

@@ -10,7 +10,7 @@
 //! [`Depends::Everything`], and a warning whose producer cannot attribute
 //! it is [`Scope::Repository`].
 use crate::markers;
-use crate::{Change, pull_requests};
+use crate::{ReviewedTarget, pull_requests};
 use patchula_report::{ImageState, Repository, Scope};
 use patchula_words::Source;
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ pub struct Target {
     pub package: String,
 }
 impl Target {
-    pub(crate) fn of(change: &Change) -> Self {
+    pub(crate) fn of(change: &ReviewedTarget) -> Self {
         Self {
             file: change.file.clone(),
             source: change.source,
@@ -54,7 +54,7 @@ pub enum Depends {
 }
 impl Depends {
     /// The declarations `changes` update.
-    pub(crate) fn changes<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Self {
+    pub(crate) fn targets<'a>(changes: impl IntoIterator<Item = &'a ReviewedTarget>) -> Self {
         Self::Targets {
             targets: changes.into_iter().map(Target::of).collect(),
             files: BTreeSet::new(),
@@ -78,17 +78,17 @@ impl Depends {
         {
             return Self::batch(&items);
         }
-        match markers::section_json::<Vec<Change>>(body, markers::TARGETS, markers::PAYLOAD) {
-            Some(changes) if markers::grouped(body) => Self::changes(&changes).grouped(),
-            Some(changes) => Self::changes(&changes),
+        match markers::targets(body) {
+            Some(changes) if markers::grouped(body) => Self::targets(&changes).grouped(),
+            Some(changes) => Self::targets(&changes),
             None => Self::Everything,
         }
     }
     /// What the batch PR of `items` depends on: what each item's source PR
     /// did, its targets, and the whole extraction when any was a group PR.
     pub(crate) fn batch(items: &[crate::batch::Item]) -> Self {
-        items.iter().fold(Self::changes([]), |depends, item| {
-            let one = Self::changes(&item.targets);
+        items.iter().fold(Self::targets([]), |depends, item| {
+            let one = Self::targets(&item.targets);
             depends.and(if item.grouped { one.grouped() } else { one })
         })
     }

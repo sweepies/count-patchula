@@ -2,7 +2,7 @@
 //! and caches, so their bytes are pinned.
 use patchula_manager::{Dependency as ManagerDependency, EditForm, Location, Syntax};
 use patchula_report::{Current, Dependency as ReportDependency, DependencyMetadata};
-use patchula_update::{Change, identity};
+use patchula_update::{ReviewedTarget, identity};
 use patchula_words::{DependencyKind, Manager, Scheme, Source, Update as UpdateKind};
 
 fn manager_dep() -> ManagerDependency {
@@ -119,28 +119,17 @@ fn retry_and_held_keys_are_pinned() {
     );
 }
 
-fn change(registry: Option<&str>) -> Change {
-    Change {
+fn change(registry: Option<&str>) -> ReviewedTarget {
+    ReviewedTarget {
         source: Source::Npm,
         package: "fixture".into(),
         registry: registry.map(patchula_config::Registry::from_recorded),
         file: "package.json".into(),
         current: "^2.0.0".into(),
-        current_version: None,
         value: Some("^3.0.0".into()),
         version: Some("3.0.0".into()),
         digest: None,
         kind: UpdateKind::Major,
-        merge: false,
-        labels: vec![],
-        release_notes: true,
-        body_notes: vec![],
-        skip_pr_limits: false,
-        security: false,
-        advisories: vec![],
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
     }
 }
 

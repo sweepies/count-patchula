@@ -21,7 +21,7 @@ impl ControlIndex {
             index.insert(
                 p.action().branch.clone(),
                 p.update_key(),
-                p.changes(),
+                p.targets(),
                 dependencies,
             );
         }
@@ -34,20 +34,20 @@ impl ControlIndex {
     ) -> Self {
         let mut index = Self::default();
         for p in plans {
-            index.insert(p.branch, p.update_key, &p.changes, dependencies);
+            index.insert(p.branch, p.update_key, &p.targets, dependencies);
         }
         index
     }
 
-    fn insert(
+    fn insert<'a>(
         &mut self,
         branch: String,
         update_key: String,
-        changes: &[patchula_update::Change],
+        targets: impl IntoIterator<Item = &'a patchula_update::ReviewedTarget>,
         dependencies: &[&Dependency],
     ) {
-        let keys: BTreeSet<_> = changes
-            .iter()
+        let keys: BTreeSet<_> = targets
+            .into_iter()
             .flat_map(|change| {
                 dependencies
                     .iter()

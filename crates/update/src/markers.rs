@@ -1,7 +1,6 @@
 //! The hidden markers the Count writes into GitHub bodies and issues, with
-//! one typed reader and writer per kind. What he writes is frozen: released
-//! versions persist these bytes, so writers reproduce them exactly and
-//! readers accept every form a release has written. Each kind's reading rule
+//! one typed reader and writer per kind. Open PRs can outlive a release,
+//! so their markers must still identify what was reviewed. Each reading rule
 //! comes from where he writes it, so text others wrote — which he preserves
 //! around his own sections — can invalidate a read but never be taken for
 //! his marker.
@@ -42,9 +41,13 @@ pub(crate) const ADD: &str = "<!-- patchula-batch-add -->";
 /// `<!-- patchula-batch-remove:`, followed by an item origin and ` -->`,
 /// ending a batch item's tick box.
 pub(crate) const REMOVE: &str = "<!-- patchula-batch-remove:";
-/// `<!-- patchula-targets:`, followed by a JSON list of changes and ` -->`,
+/// `<!-- patchula-targets:`, followed by a JSON list of reviewed targets and ` -->`,
 /// inside his section.
 pub(crate) const TARGETS: &str = "<!-- patchula-targets:";
+
+pub(crate) fn targets(body: &str) -> Option<Vec<crate::ReviewedTarget>> {
+    section_json(body, TARGETS, PAYLOAD)
+}
 /// `<!-- patchula-grouped -->`, beside the targets marker inside his
 /// section of a group rule's PR: its targets are the members this run's
 /// extraction found, so a member a broken file hid may be missing.

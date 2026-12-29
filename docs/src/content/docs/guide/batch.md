@@ -89,7 +89,11 @@ different files, so skipping batch CI is a workflow choice per repository.
 ## Details
 
 The batch's items live in its body as a hidden marker, so any runner sees the
-same batch without local state. The PRs it carries are listed under "Batched" on the [dashboard](/guide/dashboard/), and their branches stay until the
-batch merges. A group whose targets would need more than 12,000 bytes of marker
-cannot be batched. The `batch` branch name is reserved, so a group named
-`batch` is a configuration error.
+same batch without local state. The PRs it carries are listed under "Batched"
+on the [dashboard](/guide/dashboard/), and their branches stay until the
+batch merges.
+
+A group can join the batch if its declarations and reviewed targets fit in
+a 12,000-byte marker. Labels, body notes and advisory details stay out of
+the marker. The `batch` branch name is reserved, so a group named `batch` is
+a configuration error.
