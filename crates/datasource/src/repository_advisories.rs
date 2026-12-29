@@ -4,7 +4,7 @@
 //! under.
 use crate::{Client, FetchedAt, Result};
 use patchula_cache::State;
-use patchula_words::{LookupErrorKind, Severity};
+use patchula_words::Severity;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The ecosystem a query about a repository's own advisories is made under,
@@ -90,30 +90,24 @@ impl State for RepositoryAdvisories {
 
 impl Client {
     /// The GitHub repository (`owner/repo`) an image says it is built from,
-    /// read at `pinned`, whose config never changes, or at the digest `tag`
-    /// has now when nothing is pinned or the registry has pruned the pin.
-    /// Registries don't count the digest read as a pull. A chart has none:
-    /// its versions aren't its application's.
+    /// read at the pinned or previously resolved digest. Only resolve the
+    /// tag for an unpinned image whose digest is not yet known. A missing
+    /// digest cannot borrow the source label of a rebuild under the same tag.
     pub async fn image_repository(
         &self,
         package: &str,
         tag: &str,
-        pinned: Option<&str>,
+        digest: Option<&str>,
     ) -> Result<Option<String>> {
-        let read = match pinned {
-            Some(pinned) => match self.image_source(package, pinned).await {
-                Err(error) if error.kind() == LookupErrorKind::NotFound => None,
-                read => Some(read?),
-            },
-            None => None,
-        };
-        let source = match read {
-            Some(source) => source,
+        let resolved;
+        let digest = match digest {
+            Some(digest) => digest,
             None => {
-                let digest = self.registry_digest(package, tag).await?;
-                self.image_source(package, &digest).await?
+                resolved = self.registry_digest(package, tag).await?;
+                &resolved
             }
         };
+        let source = self.image_source(package, digest).await?;
         Ok(source
             .filter(|source| !source.chart_sources)
             .and_then(|source| source.github))

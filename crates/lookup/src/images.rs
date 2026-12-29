@@ -51,9 +51,11 @@ fn sbom_state(sbom: &Sbom) -> ImageState {
 
 /// The platform to read instead when a digest has none of the configured
 /// platforms: the first one its index lists.
-pub fn fallback(side: &Side) -> Option<String> {
+pub fn fallback<'a>(
+    platforms: impl IntoIterator<Item = &'a Result<ImageSbom, String>>,
+) -> Option<String> {
     let mut first = None;
-    for sbom in side.values() {
+    for sbom in platforms {
         let Ok(ImageSbom::NoPlatform(listed)) = sbom else {
             return None;
         };
@@ -520,11 +522,14 @@ mod tests {
         );
         assert_eq!(state(one(&ok), one(&ImageSbom::NoPlatform(None))), None);
         let elsewhere = ImageSbom::NoPlatform(Some("linux/arm64".into()));
-        assert_eq!(fallback(&one(&elsewhere)).as_deref(), Some("linux/arm64"));
+        assert_eq!(
+            fallback(one(&elsewhere).values()).as_deref(),
+            Some("linux/arm64")
+        );
         let mut partly = one(&elsewhere);
         partly.insert("linux/s390x".into(), Ok(ok.clone()));
-        assert_eq!(fallback(&partly), None);
-        assert_eq!(fallback(&one(&ImageSbom::NoPlatform(None))), None);
+        assert_eq!(fallback(partly.values()), None);
+        assert_eq!(fallback(one(&ImageSbom::NoPlatform(None)).values()), None);
         let mut unreadable = one(&ok);
         unreadable.insert(
             "linux/arm64".into(),

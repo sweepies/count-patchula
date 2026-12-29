@@ -78,6 +78,8 @@ pub fn image_advisories(
                 }
                 // Keep every interval for this product. A later release line
                 // may introduce the same flaw again at the proposed target.
+                // An unreadable row for this product could cover the target,
+                // even if another row clearly identifies a fix.
                 let interval = Interval::read(&vulnerability.affected, &vulnerability.patched)?;
                 affected |= interval.contains(&current)
                     && tags.iter().any(|tag| {

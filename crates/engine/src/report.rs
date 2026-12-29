@@ -270,8 +270,8 @@ impl Engine {
             let digests =
                 std::iter::once(old).chain(proposals.iter().filter_map(|p| p.new_digest.as_ref()));
             for digest in digests {
-                let side = image_side(&lookups.image_sboms, &dep.package, digest, configured);
-                if let Some(platform) = patchula_lookup::images::fallback(&side)
+                if let Some(platform) =
+                    image_fallback(&lookups.image_sboms, &dep.package, digest, configured)
                     && !platforms.contains(&platform)
                 {
                     platforms.push(platform);

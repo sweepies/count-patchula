@@ -1080,15 +1080,14 @@ impl Engine {
         };
         // Pinned SBOMs can identify which product a repository advisory
         // describes. Read them once, alongside the catalog and OSV lanes.
-        let current_reads = current_sbom_reads(work);
         let (
             (others, modules, images, (mut prefetched, refs)),
             (advisories, mut asked),
-            current_sboms,
+            (current_reads, current_sboms),
         ) = tokio::join!(
             reads,
             advisories,
-            self.read_sboms(current_reads.clone(), sent)
+            Box::pin(self.read_current_sboms(work, sent))
         );
         // A listing answered from state was still read from OSV's URLs.
         // The same rule `osv` stored the rows by: a public input's rows are
@@ -1843,14 +1842,53 @@ impl Engine {
         .await
     }
 
-    /// Stage: images — SBOM reads for pinned digests and the OSV
-    /// image-advisory comparison for replacements. `current` holds the
-    /// reads `current_sbom_reads` named and their SBOMs, already read.
+    /// Read each pin's configured platforms, then any fallback needed to
+    /// identify its application before repository advisories are matched.
+    async fn read_current_sboms(&self, work: &[Work], sent: &Mutex<SentImages>) -> SbomReads {
+        let mut reads = BTreeMap::new();
+        let mut pins = Vec::new();
+        for repo in work {
+            let Some(config) = &repo.config else { continue };
+            let platforms = &config.security.image_platforms;
+            for dep in &repo.dependencies {
+                let Some(old) = dep.digest.as_ref().filter(|_| dep.needs.sboms) else {
+                    continue;
+                };
+                pins.push((dep, old, platforms));
+                for platform in platforms {
+                    flagged(
+                        &mut reads,
+                        (dep.package.clone(), old.clone(), platform.clone()),
+                        dep.needs.revalidate,
+                    );
+                }
+            }
+        }
+        let mut sboms = self.read_sboms(reads.clone(), sent).await;
+        let mut extra = BTreeMap::new();
+        for (dep, old, platforms) in pins {
+            if let Some(platform) = image_fallback(&sboms, &dep.package, old, platforms) {
+                let key = (dep.package.clone(), old.clone(), platform);
+                if reads
+                    .get(&key)
+                    .is_none_or(|fresh| dep.needs.revalidate && !fresh)
+                {
+                    flagged(&mut extra, key, dep.needs.revalidate);
+                }
+            }
+        }
+        reads.extend(extra.clone());
+        sboms.extend(self.read_sboms(extra, sent).await);
+        (reads, sboms)
+    }
+
+    /// Stage: images — reuse the current SBOMs, read replacements and
+    /// compare the two through OSV.
     pub(super) async fn read_images(
         &self,
         work: &[Work],
         lookups: &mut Lookups,
-        current: (BTreeMap<(String, String, String), bool>, ImageSboms),
+        current: SbomReads,
         sent: &Mutex<SentImages>,
     ) -> Result<()> {
         // Every pinned image's current digest is read, so the dashboard shows a
@@ -1907,13 +1945,8 @@ impl Engine {
         let mut fallback_reads = BTreeMap::new();
         for (_, package, digests, configured, listed, revalidate) in &mut image_deps {
             for digest in digests.iter() {
-                let side = image_side(
-                    &image_sboms,
-                    package.as_str(),
-                    digest,
-                    configured.as_slice(),
-                );
-                let Some(platform) = patchula_lookup::images::fallback(&side) else {
+                let Some(platform) = image_fallback(&image_sboms, package, digest, configured)
+                else {
                     continue;
                 };
                 for digest in digests.iter() {
@@ -2171,32 +2204,6 @@ fn replacements<'a>(
         .filter(|new| Some(*new) != dep.digest.as_ref())
         .cloned()
         .collect()
-}
-
-/// The SBOM reads of every pinned image's current digest on its
-/// repository's platforms, flagged where a retry reads them again. They are
-/// known once `plan_lookups` has set each dependency's needs, and are the
-/// first reads `read_images` would make for those digests.
-fn current_sbom_reads(work: &[Work]) -> BTreeMap<(String, String, String), bool> {
-    let mut reads = BTreeMap::new();
-    for repo in work {
-        let (Some(_), Some(config)) = (&repo.evaluator, &repo.config) else {
-            continue;
-        };
-        for dep in &repo.dependencies {
-            let Some(old) = dep.dependency.digest.as_ref().filter(|_| dep.needs.sboms) else {
-                continue;
-            };
-            for platform in &config.security.image_platforms {
-                flagged(
-                    &mut reads,
-                    (dep.package.clone(), old.clone(), platform.clone()),
-                    dep.needs.revalidate,
-                );
-            }
-        }
-    }
-    reads
 }
 
 /// Record that a read for `package` carried credentials.

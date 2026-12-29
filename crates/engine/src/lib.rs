@@ -533,6 +533,19 @@ impl ScanHead {
     }
 }
 
+/// Select the fallback from this repository's configured platforms only.
+/// Borrow the inventories, which can include thousands of packages.
+fn image_fallback(
+    sboms: &ImageSboms,
+    package: &str,
+    digest: &str,
+    platforms: &[String],
+) -> Option<String> {
+    patchula_lookup::images::fallback(platforms.iter().filter_map(|platform| {
+        sboms.get(&(package.to_owned(), digest.to_owned(), platform.clone()))
+    }))
+}
+
 /// The SBOM side of one image digest on `platforms`.
 fn image_side(
     sboms: &ImageSboms,

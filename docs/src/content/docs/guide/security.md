@@ -137,17 +137,18 @@ advisories. A newer tag that fixes one is a security update like any other.
 
 The Count matches the affected product to the image name or the project's
 Go module. For a Go module below the repository root, the pinned image's
-SBOM must also list that module. Sharing a repository and release numbers
-alone does not establish a match.
+SBOM must also list that module. If the registry has removed the pinned
+image, the Count never substitutes the source label of a later rebuild.
+A shared repository and release numbers alone do not establish a match.
 
 The tag must name one release. A tag like `3` can move between releases
 when the publisher also tags `3.4.0`. The affected range must include the
 current tag, and the publisher must offer the stated fix for the same image
 variant. Each release line needs an unambiguous affected range and fix.
 For example, `<= 3.4.0` fixed in `3.5.0` says nothing about `3.4.1`.
-The Count checks all the product's ranges before crediting the target
-release with a fix. These checks also run when only `security.apply`
-enables version updates.
+The Count skips the advisory if any range for this product is unclear,
+since that range could include the proposed release. These checks also
+run when only `security.apply` enables version updates.
 
 Helm charts and other OCI artifacts are not checked this way. Answers stay
 fresh for `http.advisoryFreshnessSecs`, as OSV's do. A repository the Count

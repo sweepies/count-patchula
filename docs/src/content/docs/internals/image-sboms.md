@@ -19,10 +19,11 @@ current digest and each new digest a proposal will pin (a same-tag digest
 update, or a tag update's `newDigest`), and reads one SBOM per digest and
 platform in `security.imagePlatforms` (`linux/amd64` by default), 16 at a
 time. The current digests are known before the lookup, so their SBOMs are read
-alongside catalog lookups, for the same dependencies and
-platforms, and the `image` phase reads only the new digests and the fallback
-platforms. A dependency with a digest that has none of those platforms is then read
-for the first platform that digest's index lists, on all its digests. OSV
+alongside catalog lookups, including any fallback platform needed to
+identify the application. The `image` phase reads new digests and any
+additional platforms those digests require. If a digest has none of the
+configured platforms, the Count reads the first platform listed in its
+index across all the dependency's digests. OSV
 receives no image digest and no SBOM. For the SBOMs of replacements only, one
 batched `querybatch` call carries each source package's ecosystem (such as
 `Debian:12`), name and version; full records are then read by advisory ID

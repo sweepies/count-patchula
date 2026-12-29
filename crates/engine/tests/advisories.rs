@@ -1147,8 +1147,33 @@ fn labelled_image(extra: Vec<Interaction>) -> Vec<Interaction> {
     image_with_rules(extra, "security { images = false }")
 }
 fn image_with_rules(extra: Vec<Interaction>, rules: &str) -> Vec<Interaction> {
-    const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
-    let (old, new, blob) = (digest('a'), digest('b'), digest('c'));
+    let (old, new) = (digest('a'), digest('b'));
+    let mut interactions = tagged_image(rules, &old, &new);
+    interactions.extend(source_label(&old));
+    interactions.extend(extra);
+    interactions
+}
+
+const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+fn source_label(child: &str) -> [Interaction; 2] {
+    let blob = digest('c');
+    [
+        raw(
+            &format!("https://registry.example/v2/spec/app/manifests/{child}"),
+            MANIFESTS,
+            Body::Json(json!({"config":{"digest":blob}})),
+        ),
+        raw(
+            &format!("https://registry.example/v2/spec/app/blobs/{blob}"),
+            "application/json",
+            Body::Json(json!({"config":{"Labels":{
+                "org.opencontainers.image.source":"https://github.com/spec/source"
+            }}})),
+        ),
+    ]
+}
+
+fn tagged_image(rules: &str, old: &str, new: &str) -> Vec<Interaction> {
     let dockerfile = format!("FROM registry.example/spec/app:1.0.0@{old}\n");
     let config = format!(
         "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing {{ \"dockerfile\" }}\n{rules}\n"
@@ -1195,7 +1220,7 @@ fn image_with_rules(extra: Vec<Interaction>, rules: &str) -> Vec<Interaction> {
         json!({"tags":["1.0.0","1.1.0"]}),
         None,
     ));
-    for (tag, digest) in [("1.0.0", &old), ("1.1.0", &new)] {
+    for (tag, digest) in [("1.0.0", old), ("1.1.0", new)] {
         let mut head = exchange(
             "HEAD",
             &format!("https://registry.example/v2/spec/app/manifests/{tag}"),
@@ -1208,22 +1233,9 @@ fn image_with_rules(extra: Vec<Interaction>, rules: &str) -> Vec<Interaction> {
         head.response.body = Body::Text(String::new());
         head.response
             .headers
-            .insert("docker-content-digest".into(), vec![digest.clone()]);
+            .insert("docker-content-digest".into(), vec![digest.to_owned()]);
         interactions.push(head);
     }
-    interactions.push(raw(
-        &format!("https://registry.example/v2/spec/app/manifests/{old}"),
-        MANIFESTS,
-        Body::Json(json!({"config":{"digest":blob}})),
-    ));
-    interactions.push(raw(
-        &format!("https://registry.example/v2/spec/app/blobs/{blob}"),
-        "application/json",
-        Body::Json(json!({"config":{"Labels":{
-            "org.opencontainers.image.source":"https://github.com/spec/source"
-        }}})),
-    ));
-    interactions.extend(extra);
     interactions
 }
 fn digest(hex: char) -> String {
@@ -1385,7 +1397,13 @@ async fn a_security_only_image_still_reads_the_catalog_and_ignores_sibling_produ
         .unwrap()
         .push(next["vulnerabilities"][0].take());
     let advisory = repository_advisory("GHSA-aaaa-aaaa-aaaa", "< 1.1.0", "1.1.0");
-    let extra = vec![published(200, json!([advisory, sibling, later]))];
+    let mut ambiguous = repository_advisory("GHSA-eeee-eeee-eeee", "< 1.1.0", "1.1.0");
+    let mut unclear = repository_advisory("GHSA-ffff-ffff-ffff", "all versions", "");
+    ambiguous["vulnerabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(unclear["vulnerabilities"][0].take());
+    let extra = vec![published(200, json!([advisory, sibling, later, ambiguous]))];
     let mut interactions = image_with_rules(
         extra,
         "defaults { active = false }\nsecurity { images = false\n apply { active = true } }",
@@ -1399,5 +1417,78 @@ async fn a_security_only_image_still_reads_the_catalog_and_ignores_sibling_produ
     assert_eq!(dep.updates[0].new_digest, Some(digest('b')));
     assert_eq!(dep.updates[0].fixes, ["GHSA-aaaa-aaaa-aaaa"]);
     assert_eq!(dep.metadata.as_ref().unwrap().advisories.len(), 2);
+    replay.assert_finished().unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_pin_cannot_borrow_the_current_tags_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut interactions = tagged_image("security { images = false }", &digest('a'), &digest('b'));
+    let head = interactions
+        .iter_mut()
+        .find(|i| i.request.url.ends_with("/1.0.0"))
+        .unwrap();
+    head.response
+        .headers
+        .insert("docker-content-digest".into(), vec![digest('d')]);
+    let mut gone = raw(
+        &format!(
+            "https://registry.example/v2/spec/app/manifests/{}",
+            digest('a')
+        ),
+        MANIFESTS,
+        Body::Text(String::new()),
+    );
+    gone.response.status = 404;
+    interactions.push(gone);
+    let (repo, _, replay) = source_repository(&dir, interactions).await;
+    assert_eq!(repo.warnings.len(), 1, "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    assert!(!dep.updates.is_empty());
+    assert!(dep.updates.iter().all(|u| u.fixes.is_empty()));
+    replay.assert_finished().unwrap();
+}
+
+#[tokio::test]
+async fn an_arm_only_pins_sbom_identifies_the_affected_module_before_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = "github.com/spec/source/backend";
+    let purl = format!("pkg:golang/{module}");
+    let image = |version| simulated_image("spec/app", "arm64", &[(&purl, version)], json!({}));
+    let (old, before) = image("v1.0.0");
+    let (new, after) = image("v1.1.0");
+    let mut interactions = tagged_image("", &old, &new);
+    let Body::Text(index) = &before[0].response.body else {
+        unreachable!()
+    };
+    let index: Value = serde_json::from_str(index).unwrap();
+    let child = index["manifests"][0]["digest"].as_str().unwrap();
+    interactions.extend(source_label(child));
+    interactions.extend(before);
+    interactions.extend(after);
+    let mut advisory = repository_advisory("GHSA-aaaa-aaaa-aaaa", "< 1.1.0", "1.1.0");
+    advisory["vulnerabilities"][0]["package"] = json!({"ecosystem":"go","name":module});
+    interactions.push(published(200, json!([advisory])));
+    interactions.push(exchange(
+        "POST",
+        "https://api.osv.dev/v1/querybatch",
+        &[
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ],
+        Body::Json(json!({"queries":[
+            {"package":{"ecosystem":"Go","name":module},"version":"1.0.0"},
+            {"package":{"ecosystem":"Go","name":module},"version":"1.1.0"}
+        ]})),
+        200,
+        json!({"results":[{},{}]}),
+        None,
+    ));
+    let (repo, _, replay) = source_repository(&dir, interactions).await;
+    assert!(repo.warnings.is_empty(), "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    let update = &dep.updates[0];
+    assert_eq!(update.fixes, ["GHSA-aaaa-aaaa-aaaa"], "{dep:?}");
+    assert_eq!(update.image.as_ref().unwrap().platforms, ["linux/arm64"]);
     replay.assert_finished().unwrap();
 }
