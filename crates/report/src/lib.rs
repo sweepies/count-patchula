@@ -583,7 +583,7 @@ pub struct ImageCheck {
     /// generator, for sbom-without-os.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Why a warning is left off PRs, from `security.quietImages`.
+    /// Why a dashboard warning is silenced, from `security.quietImages`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silenced: Option<String>,
 }

@@ -24,6 +24,7 @@ impl Engine {
         &self,
         work: &mut [Work],
         lookups: &mut Lookups,
+        sboms: &ImageSboms,
         sent: &Mutex<SentImages>,
     ) {
         if !self.advisories {
@@ -154,10 +155,24 @@ impl Engine {
             else {
                 continue;
             };
-            let found =
-                patchula_lookup::image_advisories(&query, catalog, repository, &read.advisories);
+            let includes = |ecosystem: &str, name: &str| {
+                dep.needs.sboms && dep.digest.as_ref().is_some_and(|digest| {
+                    repo.config.iter().flat_map(|c| &c.security.image_platforms).any(|platform| {
+                        let key = (dep.package.clone(), digest.clone(), platform.clone());
+                        matches!(sboms.get(&key), Some(Ok(patchula_datasource::ImageSbom::Found(sbom)))
+                            if sbom.libraries.iter().any(|q| q.ecosystem == ecosystem && q.package == name))
+                    })
+                })
+            };
+            let found = patchula_lookup::image_advisories(
+                &query,
+                catalog,
+                repository,
+                &read.advisories,
+                includes,
+            );
             if !found.is_empty() {
-                lookups.advisories.insert(query.clone(), found);
+                dep.needs.image_matches = Some(found);
                 dep.needs.advisory = Some(query);
             }
         }

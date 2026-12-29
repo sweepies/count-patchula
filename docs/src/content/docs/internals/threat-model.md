@@ -418,6 +418,11 @@ get by naming the same host. GitHub releases, tags and a repository's own
 advisories stay scoped: an image's label can name a private repository, and
 only the installation whose token can read it sees what it publishes.
 
+An image can also name internal application libraries. The engine uses
+library identities for OSV queries only when the SBOM read passed the
+same public-read test. An operator mirror, a covered URL or a request that
+sent credentials keeps those names out of the public advisory service.
+
 The server's [poller](/internals/scheduler/) reads with two kinds of
 identity, both writing the same shared cache the runs read. Public rows are
 read by an engine with no operator entries and GitHub credentials that never

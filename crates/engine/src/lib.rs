@@ -397,12 +397,25 @@ struct Needs {
     /// The OSV query its advisories are read under; whether they are fetched
     /// is the repository's settings' decision, not the query's.
     advisory: Option<patchula_datasource::AdvisoryQuery>,
+    /// Tag matches depend on this pin and its platforms. Only the raw
+    /// repository listing is shared across images.
+    image_matches: Option<Vec<Arc<patchula_datasource::Advisory>>>,
     current_ref: Option<DigestKey>,
     digest_policy: bool,
     ignored: bool,
     image: bool,
     sboms: bool,
     revalidate: bool,
+}
+impl Needs {
+    fn found<'a>(
+        &'a self,
+        shared: &'a lookup::FoundAdvisories,
+    ) -> Option<patchula_lookup::Advisories<'a>> {
+        let query = self.advisory.as_ref()?;
+        let records = self.image_matches.as_ref().or_else(|| shared.get(query))?;
+        Some((query, records))
+    }
 }
 /// Everything the fetch stages produced, read by digest resolution and
 /// report assembly.

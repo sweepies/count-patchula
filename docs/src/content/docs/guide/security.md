@@ -27,7 +27,7 @@ tags like `@v4`, other mise tools and Terraform providers are outside these
 checks.
 The Count checks container images separately: against the advisories their
 [source repository](#container-image-releases) publishes, and through the OS
-packages listed in their [SBOMs](#container-image-rebuilds).
+packages and application libraries listed in their [SBOMs](#container-image-rebuilds).
 
 OSV receives package names and versions in batches. Listings stay fresh for
 `http.advisoryFreshnessSecs` (one hour by default). Set it to `0` to query
@@ -135,15 +135,19 @@ an image has a newer tag, the Count reads which repository it is built from
 Official Image) and checks the tag in use against that repository's published
 advisories. A newer tag that fixes one is a security update like any other.
 
-Maintainers write the affected and fixed versions by hand, about the project
-rather than the image. An advisory counts only when:
+The Count matches the affected product to the image name or the project's
+Go module. For a Go module below the repository root, the pinned image's
+SBOM must also list that module. Sharing a repository and release numbers
+alone does not establish a match.
 
-- both are plain version comparisons, such as `<= 3.4.0` fixed in `3.5.0`,
-  and the affected ones cover the tag in use;
-- a fixed version is also a tag of the image. Two images released together
-  from one repository can both match an advisory about one of them;
-- the tag in use names one release. `3` doesn't when the image also has
-  `3.4.0`, since it moves between releases.
+The tag must name one release. A tag like `3` can move between releases
+when the publisher also tags `3.4.0`. The affected range must include the
+current tag, and the publisher must offer the stated fix for the same image
+variant. Each release line needs an unambiguous affected range and fix.
+For example, `<= 3.4.0` fixed in `3.5.0` says nothing about `3.4.1`.
+The Count checks all the product's ranges before crediting the target
+release with a fix. These checks also run when only `security.apply`
+enables version updates.
 
 Helm charts and other OCI artifacts are not checked this way. Answers stay
 fresh for `http.advisoryFreshnessSecs`, as OSV's do. A repository the Count
@@ -151,18 +155,15 @@ can't see has no advisories, and any other failure is a warning on the image.
 
 ## Container image rebuilds
 
-A pinned image, such as `FROM debian:bookworm@sha256:…`, gets a new digest when
-its publisher rebuilds it, usually to pick up patched OS packages. OSV.dev has
-no advisories for images themselves, so the Count compares what is inside them:
-he reads the SBOM (software bill of materials) the publisher attached to the old
-digest and to the new one, and asks OSV.dev about the OS packages each lists.
-An advisory OSV reports for the old image and not for the new one is fixed by
-the rebuild.
+The Count reads the SBOM (software bill of materials) the publisher attached
+to each digest and asks OSV.dev about the packages in each image. A fix
+requires an active advisory for the old version that no longer applies in
+the new image.
 
 This runs whenever a pinned digest is replaced: a same-tag digest update, and a
 tag update of a pinned image. A first pin has nothing to compare against.
 
-**Where SBOMs come from.** The Count reads, by digest and without logging in:
+**Where SBOMs come from.** The Count reads by digest from these sources.
 
 - the BuildKit attestation in the image index, which is where Docker official
   images, and most images built with `docker buildx --sbom`, keep theirs;
@@ -184,27 +185,34 @@ with other bytes, Docker Hub is asked. The mirror is never used for an image
 that an operator [registry entry](/guide/private-registries/) covers.
 The Count never downloads image layers.
 
-**What is asked.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
+**OS packages.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
 (`deb` and `apk` in the SBOM's package URLs). OSV files Debian and Ubuntu
 advisories under source packages, such as `openssl` for `libssl3`, and Alpine
 and Wolfi advisories under the origin package, so the Count asks about the
 source package each binary package comes from. Docker Scout's SBOMs list source
 packages as entries of their own, syft's name them in an `upstream` qualifier,
 and apko's name them in an `origin` qualifier. When an SBOM gives no source at
-all, packages are asked about under their own names and the PR says so. The
+all, packages are asked about under their own names. The
 kernel source package (`linux`, from `linux-libc-dev`) is left out, because a
 container never runs the image's kernel.
 
-Images built on RPM distributions, such as Red Hat UBI, AlmaLinux, Oracle
-Linux or Amazon Linux, are not checked yet and are listed as not covered.
+The Count does not yet compare RPM packages.
+
+**Application libraries.** The Count reads versioned package URLs for Go,
+npm, Cargo, PyPI, Maven, NuGet, RubyGems and Composer from public image SBOMs.
+This works even when the OS is unknown or the image has no OS packages.
+A library must appear in both inventories under the same ecosystem and name.
+A missing entry alone cannot establish that the publisher removed it.
+A vulnerable copy left in the new image still counts as affected.
+The Count does not send library names from credentialed registries or
+operator mirrors to OSV.dev.
 
 ### Read an image comparison
 
-The PR shows fixed and introduced advisories, package versions and
-platforms. A removed package appears as "removed". The summary prioritizes
-distribution notices such as DSA, DLA or USN over individual CVE tracker
-entries, then newer IDs. This ordering approximates importance because the
-OSV batch result lacks severity.
+The PR lists confirmed fixes together, including the application's own
+advisories, and flags newly introduced advisories. The report keeps the
+package versions, platforms and individual OSV IDs. Coverage gaps appear
+in the report and on the dashboard.
 
 Only a confirmed, active OSV record can qualify a rebuild as a security
 fix. Disabling updates or digests in `security.apply` or excluding the
@@ -212,7 +220,7 @@ tag with `permitted` still allows the comparison to appear.
 
 | State | Meaning |
 |---|---|
-| `checked` | Both SBOMs read; the PR lists any fixes, or says there are none |
+| `checked` | Both SBOMs read and the OS package lists compared |
 | `partial-sources` | As `checked`, but the SBOM names no source packages |
 | `no-os-packages` | The SBOM comes from Docker Scout, syft or apko and lists no OS packages |
 | `no-sbom` | No SBOM for the old or the new digest (a warning) |
@@ -235,7 +243,7 @@ index lists instead, on both digests.
 ### Request costs
 
 Each platform adds manifest and SBOM requests on first use. The cache
-retains OS package data by digest. Warm runs refresh stale OSV listings
+retains package data by digest. Warm runs refresh stale OSV listings
 and, after `http.registryFreshnessSecs` (one hour by default), referrer
 listings and attestation tags. Missing digests,
 referrer endpoints and attestation tags are retried after a day.
@@ -291,7 +299,7 @@ security {
   lowestFix = true     // propose the lowest full fix past permitted and channel
   images = true        // compare pinned images' old and new SBOMs
   imagePlatforms = new Listing { "linux/amd64" }   // add "linux/arm64" to compare it too
-  quietImages = new Mapping {   // image pattern = why its warning is left off PRs
+  quietImages = new Mapping {   // image pattern = reason to silence its dashboard warning
     ["ghcr.io/acme/internal-*"] = "built from our own Wolfi base, scanned in CI"
   }
 }
@@ -300,5 +308,5 @@ security {
 `advisories = false` turns the lookup off for a repository, images included, and
 `images = false` turns off only the image comparison. With `images` on,
 `imagePlatforms` must list at least one platform. An image in
-`quietImages`, matched like a dependency pattern, gets no warning on its PRs;
-the dashboard still lists it, under "Silenced", with your reason.
+`quietImages`, matched like a dependency pattern, appears under "Silenced"
+on the dashboard with your reason.

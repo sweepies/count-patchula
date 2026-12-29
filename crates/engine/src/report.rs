@@ -216,6 +216,49 @@ impl Engine {
                 }
             }
         }
+        let advisory = dep
+            .needs
+            .found(&lookups.advisories)
+            .filter(|(_, found)| !found.is_empty());
+        if let (Some(eval), Some((query, found))) = (eval, advisory) {
+            // A transitive fix's marker asks whether its target sits inside
+            // the committed cooldown, which only the catalog can date.
+            match eval.transitive_fix(&dep.dependency, (query, found), catalog, now) {
+                Ok(mut fix) => {
+                    proposals.append(&mut fix.updates);
+                    dep.evaluation.held_back.append(&mut fix.held_back);
+                    dep.evaluation.not_proposed.append(&mut fix.not_proposed);
+                }
+                Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
+            }
+        }
+        if let Some((query, found)) = advisory {
+            let label = config
+                .map(|c| c.security.label.as_str())
+                .unwrap_or_default();
+            for proposal in &mut proposals {
+                let Some(target) = proposal
+                    .new_version
+                    .as_ref()
+                    .or(proposal.new_value.as_ref())
+                else {
+                    continue;
+                };
+                let fixes = patchula_lookup::fixes(&dep.dependency, query, found, target);
+                // A target may have changed since evaluation. Recompute
+                // its version fixes before adding independent SBOM fixes.
+                proposal
+                    .fixes
+                    .retain(|id| !found.iter().any(|a| a.id == *id));
+                if !fixes.is_empty() {
+                    security_label(&mut proposal.policy, label);
+                }
+                proposal.fixes.extend(fixes);
+            }
+        }
+        let mut advisories = advisory
+            .map(|(query, found)| patchula_lookup::report_advisories(&dep.dependency, query, found))
+            .unwrap_or_default();
         let mut image_advisories = Vec::new();
         let mut current_image = None;
         if dep.needs.sboms
@@ -279,11 +322,8 @@ impl Engine {
                     continue;
                 };
                 if let Some(failure) = &lookups.osv_failure
-                    && matches!(
-                        check.state,
-                        patchula_report::ImageState::Checked
-                            | patchula_report::ImageState::PartialSources
-                    )
+                    && (!patchula_lookup::images::image_queries(&before).is_empty()
+                        || !patchula_lookup::images::image_queries(&after).is_empty())
                 {
                     check.state = patchula_report::ImageState::Unreadable;
                     check.detail = Some(failure.clone());
@@ -299,8 +339,7 @@ impl Engine {
                         }
                     };
                     if secured {
-                        proposal.fixes = check.fixed.iter().map(|f| f.id.clone()).collect();
-                        proposal.fixes.dedup();
+                        proposal.fixes.extend(verified.iter().map(|a| a.id.clone()));
                         security_label(&mut proposal.policy, &config.security.label);
                     }
                     image_advisories.extend(verified);
@@ -314,46 +353,8 @@ impl Engine {
         }
         image_advisories.sort();
         image_advisories.dedup();
-        let advisory = dep
-            .needs
-            .advisory
-            .clone()
-            .and_then(|query| lookups.advisories.get(&query).map(|found| (query, found)))
-            .filter(|(_, found)| !found.is_empty());
-        if let (Some(eval), Some((query, found))) = (eval, &advisory) {
-            // A transitive fix's marker asks whether its target sits inside
-            // the committed cooldown, which only the catalog can date.
-            match eval.transitive_fix(&dep.dependency, (query, found), catalog, now) {
-                Ok(mut fix) => {
-                    proposals.append(&mut fix.updates);
-                    dep.evaluation.held_back.append(&mut fix.held_back);
-                    dep.evaluation.not_proposed.append(&mut fix.not_proposed);
-                }
-                Err(e) => report.warnings.push(package_warning(&dep.dependency, e)),
-            }
-        }
-        if let Some((query, found)) = &advisory {
-            let label = config
-                .map(|c| c.security.label.as_str())
-                .unwrap_or_default();
-            for proposal in &mut proposals {
-                let Some(target) = proposal
-                    .new_version
-                    .as_ref()
-                    .or(proposal.new_value.as_ref())
-                else {
-                    continue;
-                };
-                let fixes = patchula_lookup::fixes(&dep.dependency, query, found, target);
-                // Those an image's SBOMs gave it stay beside them.
-                proposal
-                    .fixes
-                    .retain(|id| !found.iter().any(|a| a.id == *id));
-                if !fixes.is_empty() {
-                    security_label(&mut proposal.policy, label);
-                }
-                proposal.fixes.extend(fixes);
-            }
+        if !image_advisories.is_empty() {
+            merge_image_advisories(&mut advisories, image_advisories, &mut proposals);
         }
         proposals.sort();
         proposals.dedup();
@@ -566,14 +567,7 @@ impl Engine {
                     }
                 }),
                 resolution,
-                advisories: advisory
-                    .map(|(query, found)| {
-                        patchula_lookup::report_advisories(&dep.dependency, &query, found)
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .chain(image_advisories)
-                    .collect(),
+                advisories,
                 image: current_image,
                 credentialed: dep
                     .needs
@@ -811,5 +805,95 @@ fn notice(
         compare_url,
         available,
         reason,
+    }
+}
+
+/// Repository and OSV records may describe one vulnerability under
+/// different IDs. Prefer the repository record with its fixed tag, keeping
+/// OSV's package-level IDs on the comparison for inspection.
+fn merge_image_advisories(
+    advisories: &mut Vec<patchula_report::Advisory>,
+    images: Vec<patchula_report::Advisory>,
+    proposals: &mut [patchula_report::Update],
+) {
+    let mut canonical = BTreeMap::new();
+    for image in images {
+        if let Some(existing) = advisories.iter_mut().find(|a| {
+            a.id == image.id
+                || a.aliases.contains(&image.id)
+                || image.aliases.contains(&a.id)
+                || same_cve(&a.aliases, &image.aliases)
+        }) {
+            canonical.insert(image.id.clone(), existing.id.clone());
+            for alias in std::iter::once(image.id).chain(image.aliases) {
+                if alias != existing.id && !existing.aliases.contains(&alias) {
+                    existing.aliases.push(alias);
+                }
+            }
+            existing.severity = existing.severity.or(image.severity);
+            existing.summary = existing.summary.take().or(image.summary);
+        } else {
+            advisories.push(image);
+        }
+    }
+    for proposal in proposals {
+        for id in &mut proposal.fixes {
+            if let Some(replacement) = canonical.get(id) {
+                id.clone_from(replacement);
+            }
+        }
+        proposal.fixes.sort();
+        proposal.fixes.dedup();
+    }
+    advisories.sort();
+}
+
+/// A distribution notice covering several CVEs is not an alias for
+/// every other advisory that references one of them.
+fn same_cve(left: &[String], right: &[String]) -> bool {
+    fn single(aliases: &[String]) -> Option<&str> {
+        let mut cves = aliases.iter().filter(|id| id.starts_with("CVE-"));
+        let first = cves.next()?;
+        cves.next().is_none().then_some(first)
+    }
+    single(left).is_some_and(|id| single(right) == Some(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_ids_and_aliases_count_once_across_checks_and_updates() {
+        let advisory = |id: &str, aliases: &[&str]| patchula_report::Advisory {
+            id: id.into(),
+            aliases: aliases.iter().map(|s| s.to_string()).collect(),
+            fixed_in: None,
+            severity: None,
+            url: String::new(),
+            summary: None,
+        };
+        let mut source = vec![advisory("GHSA-A", &["CVE-1"])];
+        source[0].fixed_in = Some("3.5.0".into());
+        let images = vec![
+            advisory("GHSA-A", &[]),
+            advisory("GO-A", &["CVE-1"]),
+            advisory("DSA-B", &["CVE-1", "CVE-2"]),
+            advisory("GO-C", &["GHSA-C"]),
+        ];
+        let proposal = |fixes: &[&str]| {
+            serde_json::from_value::<patchula_report::Update>(serde_json::json!({
+                "updateType":"patch", "fixes": fixes
+            }))
+            .unwrap()
+        };
+        let mut updates = [proposal(&["GHSA-A", "GO-A", "DSA-B"]), proposal(&["GO-C"])];
+        merge_image_advisories(&mut source, images, &mut updates);
+        assert_eq!(source.len(), 3);
+        assert_eq!(updates[0].fixes, ["DSA-B", "GHSA-A"]);
+        assert_eq!(updates[1].fixes, ["GO-C"]);
+        let merged = source.iter().find(|a| a.id == "GHSA-A").unwrap();
+        assert_eq!(merged.fixed_in.as_deref(), Some("3.5.0"));
+        assert!(merged.aliases.iter().any(|id| id == "GO-A"));
     }
 }

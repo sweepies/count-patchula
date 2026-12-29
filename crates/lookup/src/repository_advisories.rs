@@ -57,6 +57,7 @@ pub fn image_advisories(
     catalog: &Catalog,
     repository: &str,
     published: &[RepositoryAdvisory],
+    includes: impl Fn(&str, &str) -> bool,
 ) -> Vec<Arc<Advisory>> {
     let Ok(current) = SCHEME.parse(&query.version) else {
         return Vec::new();
@@ -70,23 +71,22 @@ pub fn image_advisories(
         .iter()
         .filter_map(|advisory| {
             let mut ranges = Vec::new();
+            let mut affected = false;
             for vulnerability in &advisory.vulnerabilities {
-                // One product nobody can read leaves the advisory undecided.
-                let (named, events, patched) = events(vulnerability)?;
-                // A product whose fix the image never shipped is another one.
-                if named.covers(&current)
-                    && patched.iter().any(|fixed| {
-                        SCHEME.order(fixed, &current) == Ordering::Greater
-                            && tags
-                                .iter()
-                                .any(|tag| SCHEME.order(tag, fixed) == Ordering::Equal)
-                    })
-                {
-                    ranges.push(Range {
-                        kind: "ECOSYSTEM".into(),
-                        events,
-                    });
+                if !matches_product(&query.package, repository, vulnerability, &includes) {
+                    continue;
                 }
+                // Keep every interval for this product. A later release line
+                // may introduce the same flaw again at the proposed target.
+                let interval = Interval::read(&vulnerability.affected, &vulnerability.patched)?;
+                affected |= interval.contains(&current)
+                    && tags.iter().any(|tag| {
+                        tag.2 == current.2 && SCHEME.order(tag, &interval.fix.0).is_eq()
+                    });
+                ranges.push(interval.range());
+            }
+            if !affected {
+                return None;
             }
             let advisory = Advisory {
                 id: advisory.id.clone(),
@@ -105,137 +105,146 @@ pub fn image_advisories(
                     versions: Vec::new(),
                 }],
             };
-            (crate::affects(&advisory, query, SCHEME, &query.version) == Some(true))
-                .then(|| Arc::new(advisory))
+            Some(Arc::new(advisory))
         })
         .collect()
 }
 
-/// What a product's hand-written versions say, as range events, and its
-/// fixed releases in order; `None` when either text can't be read. Every
-/// release from the lowest one named affected up to the last fix is
-/// affected, except those at or past a fix on that fix's own minor line:
-/// `< 2.0.1` fixed in `1.2.3, 2.0.1` leaves 1.2.4 fixed and 1.3.0 affected.
-/// That is wider than the text where it stops short of the fix, so a target
-/// is never called fixed on a guess; the tag in use must be inside the text
-/// itself, which comes first.
-fn events(vulnerability: &RepositoryVulnerability) -> Option<(Named, Vec<Event>, Vec<Parsed>)> {
-    let mut patched = vulnerability
-        .patched
-        .split(',')
-        .map(|text| release(text.trim().trim_start_matches(">=")))
-        .collect::<Option<Vec<_>>>()?;
-    patched.sort_by(|(a, _), (b, _)| SCHEME.order(a, b));
-    let last = patched.last()?;
-    let named = Named::read(&vulnerability.affected, &last.0)?;
-    let mut events = vec![Event::Introduced(
-        named
-            .lowest
-            .as_ref()
-            .map_or_else(|| "0".into(), |(_, text)| text.clone()),
-    )];
-    for (at, (fixed, text)) in patched.iter().enumerate() {
-        events.push(Event::Fixed(text.clone()));
-        if let Some((next, _)) = patched.get(at + 1) {
-            let line = format!("{}.{}", fixed.0.major, fixed.0.minor + 1);
-            if SCHEME.order(&SCHEME.parse(&line).ok()?, next) == Ordering::Less {
-                events.push(Event::Introduced(line));
-            }
+/// A source label identifies the repository, not which of its products
+/// this image ships. A nested Go module also needs evidence from the image.
+fn matches_product(
+    image: &str,
+    repository: &str,
+    vulnerability: &RepositoryVulnerability,
+    includes: &impl Fn(&str, &str) -> bool,
+) -> bool {
+    let name = vulnerability.package.name.trim();
+    let leaf = image.rsplit('/').next().unwrap_or_default();
+    let root = repository
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .eq_ignore_ascii_case(leaf);
+    match vulnerability.package.ecosystem.as_str() {
+        "other" | "" => {
+            !name.is_empty()
+                && (name.eq_ignore_ascii_case(leaf)
+                    || name.eq_ignore_ascii_case(image)
+                    || (root && name.eq_ignore_ascii_case(repository)))
         }
+        "go" => {
+            let module = format!("github.com/{repository}");
+            (root && name.eq_ignore_ascii_case(&module))
+                || (name
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("{module}/").to_ascii_lowercase())
+                    && includes("Go", name))
+        }
+        _ => false,
     }
-    let patched = patched.into_iter().map(|(fixed, _)| fixed).collect();
-    Some((named, events, patched))
 }
 
-/// The releases an affected range's text names, from its outermost bounds.
-struct Named {
-    /// The lowest, and its text; `None` for no lower bound.
-    lowest: Option<(Parsed, String)>,
-    /// The highest, and whether it is affected itself; `None` for no upper
-    /// bound.
-    highest: Option<(Parsed, bool)>,
-    /// The bounds of `>`, which are not affected themselves.
-    excluded: Vec<Parsed>,
+/// One product row describes one interval. Separate release lines must
+/// supply their own rows. Never infer where a backport stops applying.
+struct Interval {
+    lower: Option<(Parsed, String, bool)>,
+    upper: Option<(Parsed, bool)>,
+    fix: (Parsed, String),
 }
-impl Named {
-    /// Reads `range`; `None` when it isn't comparisons, or reaches past
-    /// `last`, the last fix.
-    fn read(range: &str, last: &Parsed) -> Option<Self> {
-        let mut lowest: Option<(Parsed, String)> = None;
-        let mut highest: Option<(Parsed, bool)> = None;
-        let mut excluded = Vec::new();
-        let mut unbounded = false;
-        // A lower bound waiting for the upper one that closes it.
-        let mut open = false;
-        let mut rest = range.trim_start();
+
+impl Interval {
+    fn read(affected: &str, patched: &str) -> Option<Self> {
+        let patched = patched.trim();
+        let fix = release(patched.strip_prefix(">=").unwrap_or(patched))?;
+        let mut rest = affected.trim();
         if rest.is_empty() {
             return None;
         }
+        let mut lower = None;
+        let mut upper = None;
+        if let Some((start, end)) = rest.split_once(" - ") {
+            let (v, text) = release(start)?;
+            lower = Some((v, text, true));
+            upper = Some((release(end)?.0, true));
+            rest = "";
+        }
         while !rest.is_empty() {
-            let (operator, after) = rest.split_at(
-                rest.find(|c| !matches!(c, '<' | '>' | '='))
-                    .unwrap_or(rest.len()),
-            );
+            let (op, after) = rest.split_at(rest.find(|c| !matches!(c, '<' | '>' | '='))?);
             let after = after.trim_start();
             let (text, after) = after.split_at(
                 after
                     .find(|c: char| c.is_whitespace() || matches!(c, ',' | '<' | '>' | '='))
                     .unwrap_or(after.len()),
             );
-            let (bound, text) = release(text)?;
-            let (lower, upper, inclusive) = match operator {
-                ">" => (true, false, false),
-                ">=" | "=>" => (true, false, true),
-                "<" => (false, true, false),
-                "<=" | "=<" => (false, true, true),
-                "" | "=" | "==" => (true, true, true),
+            let (v, text) = release(text)?;
+            match op {
+                ">" | ">=" if lower.is_none() => lower = Some((v, text, op == ">=")),
+                "<" | "<=" if upper.is_none() => upper = Some((v, op == "<=")),
+                "" | "=" | "==" if lower.is_none() && upper.is_none() && after.is_empty() => {
+                    upper = Some((v.clone(), true));
+                    lower = Some((v, text, true));
+                }
                 _ => return None,
-            };
-            if upper {
-                match SCHEME.order(&bound, last) {
+            }
+            rest = after.trim_start();
+            if let Some(next) = rest.strip_prefix(',') {
+                rest = next.trim_start();
+                if rest.is_empty() {
+                    return None;
+                }
+            }
+        }
+        if let Some((high, inclusive)) = &upper {
+            if SCHEME.order(high, &fix.0).is_gt()
+                || (*inclusive && SCHEME.order(high, &fix.0).is_eq())
+            {
+                return None;
+            }
+            if let Some((low, _, closed)) = &lower {
+                match SCHEME.order(low, high) {
                     Ordering::Greater => return None,
-                    Ordering::Equal if inclusive => return None,
+                    Ordering::Equal if !(*closed && *inclusive) => return None,
                     _ => {}
                 }
-                if highest
-                    .as_ref()
-                    .is_none_or(|(h, _)| SCHEME.order(&bound, h) == Ordering::Greater)
-                {
-                    highest = Some((bound.clone(), inclusive));
-                }
-                unbounded |= !lower && !open;
-            } else if !inclusive {
-                excluded.push(bound.clone());
             }
-            open = !upper;
-            if lower
-                && lowest
-                    .as_ref()
-                    .is_none_or(|(l, _)| SCHEME.order(&bound, l) == Ordering::Less)
-            {
-                lowest = Some((bound, text));
-            }
-            rest = after.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
         }
-        Some(Self {
-            lowest: lowest.filter(|_| !unbounded),
-            highest: highest.filter(|_| !open),
-            excluded,
-        })
+        if lower
+            .as_ref()
+            .is_some_and(|(low, ..)| !SCHEME.order(low, &fix.0).is_lt())
+        {
+            return None;
+        }
+        Some(Self { lower, upper, fix })
     }
-    /// Whether `version` is within the outermost upper bound, and not on a
-    /// bound the text leaves out.
-    fn covers(&self, version: &Parsed) -> bool {
-        self.highest.as_ref().is_none_or(|(highest, inclusive)| {
-            match SCHEME.order(version, highest) {
-                Ordering::Less => true,
-                Ordering::Equal => *inclusive,
-                Ordering::Greater => false,
-            }
-        }) && !self
-            .excluded
-            .iter()
-            .any(|bound| SCHEME.order(version, bound) == Ordering::Equal)
+
+    fn contains(&self, version: &Parsed) -> bool {
+        SCHEME.order(version, &self.fix.0).is_lt()
+            && self.lower.as_ref().is_none_or(|(bound, _, inclusive)| {
+                match SCHEME.order(version, bound) {
+                    Ordering::Less => false,
+                    Ordering::Equal => *inclusive,
+                    Ordering::Greater => true,
+                }
+            })
+            && self.upper.as_ref().is_none_or(|(bound, inclusive)| {
+                match SCHEME.order(version, bound) {
+                    Ordering::Less => true,
+                    Ordering::Equal => *inclusive,
+                    Ordering::Greater => false,
+                }
+            })
+    }
+
+    /// A target in the gap between the last named affected release and
+    /// the first known fix doesn't count as a fix.
+    fn range(self) -> Range {
+        Range {
+            kind: "ECOSYSTEM".into(),
+            events: vec![
+                Event::Introduced(self.lower.map_or_else(|| "0".into(), |(_, text, _)| text)),
+                Event::Fixed(self.fix.1),
+            ],
+        }
     }
 }
 
@@ -259,99 +268,68 @@ fn release(text: &str) -> Option<(Parsed, String)> {
 mod tests {
     use super::*;
 
-    /// Whether `version` is affected, by a product's two texts.
-    fn affected(range: &str, patched: &str, version: &str) -> Option<bool> {
-        let (_, events, _) = events(&RepositoryVulnerability {
-            affected: range.into(),
-            patched: patched.into(),
-        })?;
-        let query = AdvisoryQuery {
-            ecosystem: REPOSITORY_ECOSYSTEM.into(),
-            package: "app".into(),
-            version: version.into(),
+    #[test]
+    fn a_nested_module_must_be_part_of_this_image() {
+        let mut product = RepositoryVulnerability {
+            package: Default::default(),
+            affected: "< 3.5.0".into(),
+            patched: "3.5.0".into(),
         };
-        let advisory = Advisory {
-            id: "GHSA-1".into(),
-            url: String::new(),
-            modified: String::new(),
-            aliases: Vec::new(),
-            summary: None,
-            severity: None,
-            affected: vec![Affected {
-                ecosystem: query.ecosystem.clone(),
-                package: query.package.clone(),
-                ranges: vec![Range {
-                    kind: "ECOSYSTEM".into(),
-                    events,
-                }],
-                versions: Vec::new(),
-            }],
+        product.package.ecosystem = "go".into();
+        product.package.name = "github.com/spec/app/backend".into();
+        let matches = |name: &str| {
+            matches_product("ghcr.io/spec/app", "spec/app", &product, &|eco, package| {
+                eco == "Go" && package == name
+            })
         };
-        crate::affects(&advisory, &query, SCHEME, version)
+        assert!(matches("github.com/spec/app/backend"));
+        assert!(!matches("github.com/spec/app/worker"));
+        assert!(!matches("github.com/spec/app"));
     }
 
     #[test]
-    fn hand_written_ranges_are_read_or_left_undecided() {
+    fn only_the_named_interval_is_affected() {
         for (range, patched, version, expected) in [
-            ("<= 3.4.0", "3.5.0", "3.4.0", Some(true)),
-            ("<= 3.4.0", "3.5.0", "v3.5.0", Some(false)),
-            ("<=v3.4.0", "v.3.5.0", "v3.4.0-distroless", Some(true)),
-            ("< 3.5.0", ">= 3.5.0", "3.5.0-alpine", Some(false)),
-            // A bare version is where the report starts; its fix ends it.
-            ("3.4.0", "3.5.0", "3.4.0", Some(true)),
-            ("3.4.0", "3.5.0", "3.3.0", Some(false)),
-            (">= 2.0.0 <=2.3.0", "2.4.0", "1.9.0", Some(false)),
-            (">= 2.0.0, < 2.4.0", "2.4.0", "2.1.0", Some(true)),
-            ("=>2.0.0, <= 2.3.0", "2.4.0", "2.0.0", Some(true)),
-            // Each fix covers its own minor line.
-            ("< 1.2.3, < 2.0.1", "1.2.3, 2.0.1", "1.2.4", Some(false)),
-            ("< 1.2.3, < 2.0.1", "1.2.3, 2.0.1", "1.3.0", Some(true)),
-            ("< 1.2.3", "2.0.1, 1.2.3", "2.0.0", Some(true)),
-            ("< 1.2.3", "1.2.3, 2.0.1", "2.0.1", Some(false)),
-            // A prerelease of the fix comes before it.
-            ("< 2.0.0", "2.0.0", "2.0.0-rc.1", Some(true)),
-            ("<= 41.0", "42.0", "v41.0", Some(true)),
-            // No fix, or text that isn't comparisons.
-            ("<= 3.4.0", "", "3.4.0", None),
-            ("<= 3.4.0", "None", "3.4.0", None),
-            ("", "3.5.0", "3.4.0", None),
-            ("<=latest", "3.5.0", "3.4.0", None),
-            ("v2.6.0 - v2.8.0", "2.9.0", "2.7.0", None),
-            ("3.4.x", "3.5.0", "3.4.0", None),
-            ("3.4.0 and below", "3.5.0", "3.4.0", None),
-            ("< 3.4.0-r2", "3.5.0", "3.3.0", None),
-            // A range that covers its own fix contradicts itself.
-            ("<= 3.5.0", "3.5.0", "3.4.0", None),
+            ("<= 3.4.0", "3.5.0", "3.4.0", true),
+            ("<= 3.4.0", "3.5.0", "3.4.1", false),
+            ("<=v3.4.0", "v.3.5.0", "v3.4.0-distroless", true),
+            ("< 3.5.0", ">= 3.5.0", "3.5.0-alpine", false),
+            ("3.4.0", "3.5.0", "3.4.1", false),
+            (">= 2.0.0 <=2.3.0", "2.4.0", "1.9.0", false),
+            (">= 2.0.0, < 2.4.0", "2.4.0", "2.1.0", true),
+            ("> 1.0.0", "2.0.0", "1.0.0", false),
+            ("< 2.0.0", "2.0.0", "2.0.0-rc.1", true),
+            ("<= 41.0", "42.0", "v41.0", true),
+            ("v2.6.0 - v.2.8.0", "2.9.0", "2.7.0", true),
         ] {
+            let interval = Interval::read(range, patched).unwrap();
             assert_eq!(
-                affected(range, patched, version),
+                interval.contains(&SCHEME.parse(version).unwrap()),
                 expected,
-                "{version} in {range:?}, fixed in {patched:?}"
+                "{range} {version}"
             );
         }
     }
 
-    /// A version past the text's last bound, or on a bound it leaves out,
-    /// isn't claimed as affected, even below the fix.
     #[test]
-    fn the_tag_in_use_must_be_inside_the_text() {
-        for (range, patched, current, covered) in [
-            ("<= 3.4.0", "3.5.0", "3.4.0", true),
-            ("<= 3.4.0", "3.5.0", "3.4.1", false),
-            ("3.4.0", "3.5.0", "3.4.1", false),
-            ("< 1.2.3", "1.2.3, 2.0.1", "1.9.0", false),
-            ("< 1.2.3, < 2.0.1", "1.2.3, 2.0.1", "1.9.0", true),
-            ("> 1.0.0", "2.0.0", "1.0.0", false),
-            ("> 1.0.0", "2.0.0", "1.5.0", true),
-            ("<= 1.4.0, >= 1.6.0", "2.0.0", "1.9.0", true),
+    fn do_not_fill_gaps_or_guess_backport_lines() {
+        for (range, patched) in [
+            ("<= 1.4.0, >= 1.6.0", "2.0.0"),
+            (">=1.0.0, <1.2.3, >=2.0.0, <2.0.1", "1.2.3, 2.0.1"),
+            ("< 2.0.1", "1.2.3, 2.0.1"),
+            ("<= 3.4.0", ""),
+            ("<= 3.4.0", "None"),
+            ("", "3.5.0"),
+            ("<=latest", "3.5.0"),
+            ("3.4.x", "3.5.0"),
+            ("3.4.0 and below", "3.5.0"),
+            ("< 3.4.0-r2", "3.5.0"),
+            ("<= 3.5.0", "3.5.0"),
         ] {
-            let (named, ..) = events(&RepositoryVulnerability {
-                affected: range.into(),
-                patched: patched.into(),
-            })
-            .unwrap();
-            let version = SCHEME.parse(current).unwrap();
-            assert_eq!(named.covers(&version), covered, "{current} in {range:?}");
+            assert!(
+                Interval::read(range, patched).is_none(),
+                "{range} {patched}"
+            );
         }
     }
 }

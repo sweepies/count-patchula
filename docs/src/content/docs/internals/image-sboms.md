@@ -2,12 +2,12 @@
 title: "Image SBOM advisories"
 description: "How the Count compares container image SBOMs through OSV.dev to find the advisories a digest update fixes."
 ---
-When a pinned image's digest is replaced, the Count compares the OS packages
+When a pinned image's digest is replaced, the Count compares the OS packages and libraries
 in the old and new digests' SBOMs through OSV.dev. The user-facing behavior is
 in [container image rebuilds](/guide/security/#container-image-rebuilds);
 this page covers how it is built.
 
-OSV.dev stays the only vulnerability source. No image layer is ever read, and
+OSV.dev supplies the package advisories. The source repository supplies application release advisories separately. No image layer is ever read, and
 no package list is stored outside the HTTP cache.
 
 ## Where it runs
@@ -19,7 +19,7 @@ current digest and each new digest a proposal will pin (a same-tag digest
 update, or a tag update's `newDigest`), and reads one SBOM per digest and
 platform in `security.imagePlatforms` (`linux/amd64` by default), 16 at a
 time. The current digests are known before the lookup, so their SBOMs are read
-alongside the lookup and digest phases, for the same dependencies and
+alongside catalog lookups, for the same dependencies and
 platforms, and the `image` phase reads only the new digests and the fallback
 platforms. A dependency with a digest that has none of those platforms is then read
 for the first platform that digest's index lists, on all its digests. OSV
@@ -86,13 +86,13 @@ SPDX 2.x is read on its own, in an in-toto statement, in a DSSE envelope
 around one, or in a Sigstore bundle (`dsseEnvelope`) around that. An in-toto
 predicate may also hold the document serialized as a JSON string, as cosign's
 attestations (distroless's among them) do. The blob is
-reduced once, when fetched, by the `sbom-os` derived representation of the
+reduced once, when fetched, by the `sbom-packages` derived representation of the
 [HTTP cache](/internals/cache/). A blob that holds no SPDX 2.x document is
 stored as just its digest, so it is never downloaded again to learn the same;
 one that does keeps its digest, in-toto subjects, generator (SPDX
 `creationInfo.creators`), the count of OS packages, the package types and
 namespace (preferring a distro namespace over `unknown`), the distro, and the
-set of source packages to query. File entries, which make up most of a Docker
+set of source packages and application library coordinates to query. File entries, which make up most of a Docker
 Scout SBOM, are never stored.
 
 ## Source packages
@@ -129,9 +129,13 @@ An SBOM is `sources_known` when it has a `GENERATED_FROM` relationship, an
 | `apk/alpine` | `Alpine:v<major>.<minor>` |
 | `apk/wolfi`, `apk/chainguard` | `Wolfi`, `Chainguard` |
 
-Anything else, an SBOM mixing package types, and every RPM distribution are
-`os-not-covered`. OSV covers some RPM distributions, but their source RPM
-names and versions haven't been measured against it yet.
+OS packages from other distributions and mixed OS package types are
+`os-not-covered`. Versioned library package URLs contribute their own
+queries independently. Go preserves module path case and drops the version's
+leading `v`. Scoped npm names are decoded and Maven uses `group:artifact`.
+An explicit alternative repository or VCS URL prevents a public lookup.
+Library identities from a registry read outside the public cache scope stay
+out of OSV requests.
 
 ## Comparing
 
@@ -140,8 +144,10 @@ digests, on the advisory IDs of OSV's batch answer. An advisory is fixed when
 OSV lists it for one of the old SBOM's queries and for none of the new one's. It
 gets one row for each source package of the old SBOM that OSV lists it for,
 each with the new image's version of that package, or none when the package is
-gone. Advisories
-only the new image has are `introduced`. The result's state is the worst of its
+gone. Only matching OS ecosystems with the same source identification can
+establish removals. Libraries are compared by ecosystem and package name
+across both inventories, including every listed version. Advisories
+only the new image has are `introduced` for comparable packages. The result's state is the worst of its
 platforms, in this order: `unreadable`, `previous-unavailable`, `no-sbom`,
 `sbom-without-os`, `os-not-covered`, `partial-sources`, `checked`,
 `no-os-packages`. A digest pair with no platform in common is not checked.
@@ -158,11 +164,9 @@ advisories join `metadata.advisories`, so the dashboard's known
 vulnerabilities and the PR's `Change.advisories` carry them; the comparison
 itself is `Update.image`, and the current digest's warning, if any, is
 `metadata.image`. A warning for an image matched by `security.quietImages`
-carries the reason in `silenced`; the PR leaves it out and the dashboard lists
-it under "Silenced".
+carries the reason in `silenced`; the dashboard lists it under "Silenced".
 
-If the OSV call fails, comparisons that would be `checked` or
-`partial-sources` become `unreadable`, so a failure never reads as "nothing
+If the OSV call fails, comparisons with package queries become `unreadable`, so a failure never reads as "nothing
 fixed".
 
 Not built yet: an update held back by its release-age wait isn't compared, so
@@ -187,15 +191,13 @@ repeats. A found tag, like the listing of a registry that implements
 `/referrers/`, is kept for `http.registryFreshnessSecs` and read again after
 it, because more can be attached to an existing digest.
 
-The image queries go to OSV in their own batch after the digest phase, because
-the new digests are known only then. Advisory records are read only for the
-five most severe IDs a replacement fixes and the five most severe it brings in
-(`images::SHOWN`), ranked by `images::most_severe` from the ID alone, since
-the batch answer has no severity. The PR shows those in its table and lists
-the rest as links "listed by OSV". A rebuild is a security fix only when at
-least one fixed record read isn't withdrawn; when all of them are, the next
-five in rank are read, until one holds or none are left. A withdrawn record
-takes its ID out of the comparison.
+The image queries go to OSV in batches after the digest phase. The Count
+reads every potential fix in full to exclude withdrawn advisories and
+combine aliases. The first five introduced IDs get details, ranked by
+`images::most_severe`. The original per-package IDs remain in `image.fixed`.
+
+The following measurements predate the library checks and full verification
+of fixes. They describe the original OS-only implementation.
 
 Measured on five pinned images (`debian:bookworm`, `ubuntu:24.04`,
 `alpine:3.20` at older digests, `node:22.11.0-bookworm-slim`, and a quay.io

@@ -1,4 +1,4 @@
-//! Whether a new image digest fixes advisories its old digest has, from the OS
+//! Whether a new image digest fixes advisories its old digest has, from the
 //! packages their SBOMs list. Only OSV's answers decide a fix.
 use patchula_datasource::{Advisory, AdvisoryListing, AdvisoryQuery, ImageSbom, Sbom};
 use patchula_report::{ImageAdvisory, ImageCheck, ImageState};
@@ -8,8 +8,7 @@ use std::sync::Arc;
 /// OSV's records for each queried source package, for the advisories read.
 pub type Found = BTreeMap<AdvisoryQuery, Vec<Arc<Advisory>>>;
 
-/// How many fixed, and how many introduced, advisories per image update are
-/// read from OSV.dev in full. The rest are listed by ID.
+/// How many introduced advisories get details. Every fix gets a record.
 pub const SHOWN: usize = 5;
 
 /// Advisory IDs, most severe first, judged from the ID alone, since OSV's batch
@@ -170,36 +169,74 @@ pub fn compare(
         }
         result.os = result.os.or(after.os.clone());
         result.packages = result.packages.max(after.packages);
-        if before.ecosystem.is_none() || after.ecosystem.is_none() {
-            continue;
-        }
-        let ids = |sbom: &Sbom| {
+        // Application inventories can disappear when publishers switch
+        // generators. Compare the same package in the same ecosystem on
+        // both sides. Only comparable distro inventories prove removals.
+        let comparable_os = before.ecosystem.is_some()
+            && before.ecosystem == after.ecosystem
+            && before.sources_known == after.sources_known;
+        let old_queries = before.queries();
+        let new_queries = after.queries();
+        let versions = |queries: &BTreeSet<AdvisoryQuery>| {
+            let mut versions = BTreeMap::<_, BTreeSet<String>>::new();
+            for q in queries {
+                versions
+                    .entry((q.ecosystem.clone(), q.package.clone()))
+                    .or_default()
+                    .insert(q.version.clone());
+            }
+            versions
+        };
+        let previous = versions(&old_queries);
+        let next = versions(&new_queries);
+        let ids = |queries: BTreeSet<AdvisoryQuery>| {
             let mut ids = BTreeMap::<String, Vec<AdvisoryQuery>>::new();
-            for query in sbom.queries() {
+            for query in queries {
                 for (id, _) in listing.get(&query).into_iter().flatten() {
                     ids.entry(id.clone()).or_default().push(query.clone());
                 }
             }
             ids
         };
-        let (was, now) = (ids(before), ids(after));
-        let versions: BTreeMap<_, _> = after.sources.iter().cloned().collect();
+        let (was, now) = (ids(old_queries), ids(new_queries));
         // An advisory OSV lists for several source packages is fixed in each.
         for (id, queries) in &was {
             if now.contains_key(id) {
                 continue;
             }
             for query in queries {
+                let identity = (query.ecosystem.clone(), query.package.clone());
+                let replacements = next.get(&identity);
+                if replacements.is_none()
+                    && !(comparable_os && before.ecosystem.as_ref() == Some(&query.ecosystem))
+                {
+                    continue;
+                }
+                let package = if before.ecosystem.as_ref() == Some(&query.ecosystem) {
+                    query.package.clone()
+                } else {
+                    format!("{}:{}", query.ecosystem, query.package)
+                };
                 let key = (
                     id.clone(),
-                    query.package.clone(),
+                    package,
                     query.version.clone(),
-                    versions.get(&query.package).cloned(),
+                    replacements
+                        .map(|versions| versions.iter().cloned().collect::<Vec<_>>().join(", ")),
                 );
                 fixed.entry(key).or_default().push(platform.clone());
             }
         }
-        introduced.extend(now.into_keys().filter(|id| !was.contains_key(id)));
+        for (id, queries) in now {
+            if !was.contains_key(&id)
+                && queries.iter().any(|q| {
+                    previous.contains_key(&(q.ecosystem.clone(), q.package.clone()))
+                        || (comparable_os && after.ecosystem.as_ref() == Some(&q.ecosystem))
+                })
+            {
+                introduced.insert(id);
+            }
+        }
     }
     result.state = check.state?;
     result.detail = check.detail.filter(|_| {
@@ -282,6 +319,7 @@ mod tests {
                 .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
                 .collect(),
             sources_known: true,
+            libraries: BTreeSet::new(),
         })
     }
     fn side(platforms: &[(&str, ImageSbom)]) -> Side {
@@ -320,6 +358,40 @@ mod tests {
             package: package.into(),
             version: version.into(),
         }
+    }
+
+    #[test]
+    fn library_fixes_require_the_same_package_and_ecosystem_on_both_sides() {
+        let library = |ecosystem: &str, version: &str| AdvisoryQuery {
+            ecosystem: ecosystem.into(),
+            package: "common".into(),
+            version: version.into(),
+        };
+        let image = |packages: Vec<AdvisoryQuery>| {
+            let ImageSbom::Found(mut s) = sbom(&[]) else {
+                unreachable!()
+            };
+            s.ecosystem = None;
+            s.libraries.extend(packages);
+            side(&[("linux/amd64", ImageSbom::Found(s))])
+        };
+        let before = image(vec![library("npm", "1")]);
+        let listing = listing(&Found::from([(
+            library("npm", "1"),
+            vec![advisory("GHSA-A")],
+        )]));
+        let fixes = |after| {
+            compare(("a", &before), ("b", &image(after)), &listing)
+                .unwrap()
+                .fixed
+        };
+        assert!(fixes(vec![]).is_empty());
+        assert!(fixes(vec![library("PyPI", "2")]).is_empty());
+        assert!(fixes(vec![library("npm", "1"), library("npm", "2")]).is_empty());
+        let fixed = fixes(vec![library("npm", "2")]);
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].new.as_deref(), Some("2"));
+        assert_eq!(fixed[0].package, "npm:common");
     }
 
     #[test]

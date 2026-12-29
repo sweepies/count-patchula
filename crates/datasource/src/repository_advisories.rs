@@ -27,9 +27,19 @@ pub struct RepositoryAdvisory {
     #[serde(default, deserialize_with = "or_default")]
     pub vulnerabilities: Vec<RepositoryVulnerability>,
 }
-/// One of an advisory's affected products. Both fields are free text.
+/// The affected package as the publisher identified it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Product {
+    #[serde(default, deserialize_with = "or_default")]
+    pub ecosystem: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub name: String,
+}
+/// One product with its hand-written affected and patched versions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryVulnerability {
+    #[serde(default, deserialize_with = "or_default")]
+    pub package: Product,
     #[serde(
         default,
         rename = "vulnerable_version_range",
@@ -74,7 +84,7 @@ impl FetchedAt for RepositoryAdvisories {
 }
 impl State for RepositoryAdvisories {
     const NAMESPACE: &'static str = "repository-advisories";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     type Scope = RepositoryScope;
 }
 

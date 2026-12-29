@@ -33,7 +33,7 @@ const BATCH_FAN_OUT: usize = 16;
 const MAX_PAGES: usize = 100;
 
 /// One package version to check, in OSV's ecosystem naming.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AdvisoryQuery {
     pub ecosystem: String,
     pub package: String,

@@ -101,7 +101,10 @@ registry requests.
    [advisories their source repositories publish](/guide/security/#container-image-releases),
    and an affected one counts as vulnerable too. This needs the catalogs, so
    it can't run beside them; the image configs it reads are kept by digest,
-   and the advisories for the freshness window.
+   and the advisories for the freshness window. The current SBOMs arrive
+   alongside the catalogs. A nested Go module must be present in this
+   pin's inventory. Matches stay with each dependency, even when another
+   repository uses the same image tag at a different digest.
 
 On the server, [confirmed catalog views](/internals/scheduler/#runs-read-the-store)
 can supply versions when the access scope, freshness bound and coverage
