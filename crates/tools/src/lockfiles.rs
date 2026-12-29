@@ -261,6 +261,13 @@ impl Runner {
                 kind: ToolTokenKind::Scoped,
             });
         }
+        if self
+            .credentials
+            .as_ref()
+            .is_some_and(|credentials| !credentials.allows_run_token_for_tools())
+        {
+            return Err("actions.lock requires a repository-scoped token; an installation token file cannot mint one".into());
+        }
         Ok(ToolToken {
             token: self.github_token().await?,
             kind: ToolTokenKind::RunToken,

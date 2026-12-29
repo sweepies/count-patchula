@@ -47,6 +47,31 @@ fn secret_with(
     };
     secret.read_bytes().map_err(crate::usage)
 }
+fn authentication(serve: &Serve) -> Result<patchula_server::Authentication> {
+    use patchula_server::Authentication;
+    if let Some(path) = serve
+        .installation_token_file
+        .clone()
+        .or_else(|| std::env::var_os("PATCHULA_INSTALLATION_TOKEN_FILE").map(PathBuf::from))
+    {
+        if serve.private_key_file.is_some()
+            || std::env::var_os("PATCHULA_APP_PRIVATE_KEY_FILE").is_some()
+            || std::env::var_os("PATCHULA_APP_PRIVATE_KEY").is_some()
+        {
+            return Err(crate::usage(
+                "set either an installation token file or a private key",
+            ));
+        }
+        return Ok(Authentication::InstallationTokenFile(path));
+    }
+    secret(
+        serve.private_key_file.as_ref(),
+        "--private-key-file",
+        "PATCHULA_APP_PRIVATE_KEY_FILE",
+        "PATCHULA_APP_PRIVATE_KEY",
+    )
+    .map(Authentication::PrivateKey)
+}
 pub async fn run(serve: &Serve) -> Result<u8> {
     let settings = patchula_config::settings::Settings::for_server(serve.settings.as_deref())
         .map_err(|e| (crate::USAGE, e))?;
@@ -90,12 +115,7 @@ pub async fn run(serve: &Serve) -> Result<u8> {
             .map_err(|e| (crate::USAGE, e))?,
         listen,
         app_id,
-        private_key: secret(
-            serve.private_key_file.as_ref(),
-            "--private-key-file",
-            "PATCHULA_APP_PRIVATE_KEY_FILE",
-            "PATCHULA_APP_PRIVATE_KEY",
-        )?,
+        authentication: authentication(serve)?,
         webhook_secret: secret(
             serve.webhook_secret_file.as_ref(),
             "--webhook-secret-file",

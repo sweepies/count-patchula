@@ -22,12 +22,12 @@ The App needs:
 - **Enable Device Flow** ticked, so people can [run from their
   machines](/server/remote/).
 
-A repository or organization webhook can point at the server instead of the
+With a private key, a repository or organization webhook can point at the server instead of the
 App's own webhook URL, using the same secret.
 
 ## Connect the installation
 
-1. Generate a private key for the App. Keep the PEM file and webhook secret with the operator credentials.
+1. Keep the webhook secret with the operator credentials. Generate a private key for the server, or have your credential provider supply a [rotating installation token](/server/settings/#rotating-installation-token).
 2. Install the App on the organization or account and select the repositories to maintain.
 3. [Configure the App credentials and access](/server/settings/). Review the installation and repository allowlists before starting the server.
 4. [Deploy the server](/server/deployment/), check [readiness](/server/monitoring/) and [opt in your first repository](/getting-started/#add-a-config).

@@ -12,7 +12,14 @@ client never reads the environment; the CLI and server supply the credentials.
 
 ## App tokens
 
-`app::App` holds a GitHub App's ID and private key. It signs RS256 JWTs,
+When the operator supplies an [installation token file](/server/settings/#rotating-installation-token),
+`app::App` binds it to one installation. Each credential read reopens the
+file, including the retry after a 401. The readiness probe reads the bot
+login from GraphQL’s `viewer`. Repository membership comes from
+`GET /installation/repositories`, since any token can read a public
+repository. No JWT is signed.
+
+With a private key, `app::App` holds the GitHub App's ID and key. It signs RS256 JWTs,
 backdated 60 seconds and valid for ten minutes, and uses them to look up a
 repository's or organization's installation, list installations and read the
 App's bot login, client ID and webhook URL, and to list the App's webhook
@@ -47,9 +54,11 @@ keys what such a listing serves. GitHub answers the token with the
 installation mint stays body-less. Scoped tokens share the cache and the
 single-flight lock, keyed by (installation, repository, permission set), so
 two repositories mint separately and a fuller token never answers a narrower
-mint. Only App installation credentials answer `scoped_token`,
+mint. Only App credentials with a signing key answer `scoped_token`,
 `repository_id` and `mints_scoped_tokens`; every other credential returns
-`None`, and the actions.lock tool and mise use the run's own token. A
+`None`, and the actions.lock tool and mise use the run's own token
+for CLI runs. With a server token file, mise runs anonymously and actions.lock
+reports that it needs a scoped token. A
 real-installation proof lives ignored in `crates/github/tests/app.rs`: set
 `PATCHULA_TEST_APP_ID`, `PATCHULA_TEST_APP_KEY_FILE`,
 `PATCHULA_TEST_INSTALLATION`, `PATCHULA_TEST_REPO` and

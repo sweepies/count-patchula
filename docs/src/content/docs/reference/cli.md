@@ -519,6 +519,7 @@ Run the API-only GitHub App webhook server.
 | `--cache <DIR>` | Server cache and queue directory; also PATCHULA_SERVER_CACHE (default: `patchula/server` in the user cache directory). |  |
 | `--app-id <ID>` | GitHub App ID; also PATCHULA_APP_ID. |  |
 | `--private-key-file <FILE>` | PEM private key file; also PATCHULA_APP_PRIVATE_KEY_FILE. |  |
+| `--installation-token-file <FILE>` | Rotating GitHub App installation token file instead of a private key; also PATCHULA_INSTALLATION_TOKEN_FILE. |  |
 | `--webhook-secret-file <FILE>` | Webhook secret file; also PATCHULA_WEBHOOK_SECRET_FILE. |  |
 | `--shutdown-timeout-secs <SECS>` | Graceful server drain deadline; also PATCHULA_SHUTDOWN_TIMEOUT_SECS (default: 60). |  |
 | `--recheck <WHEN>` | When a ticked PR or dashboard checkbox takes effect; also PATCHULA_RECHECK (default: now). One of `now`, `next-run`. |  |

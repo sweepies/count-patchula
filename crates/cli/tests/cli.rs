@@ -308,6 +308,7 @@ fn settings_diagnostics_reach_check_and_server_startup() {
             "PATCHULA_WEBHOOK_SECRET",
             "test-webhook-secret-must-not-appear",
         )
+        .env_remove("PATCHULA_INSTALLATION_TOKEN_FILE")
         .env_remove("PATCHULA_APP_PRIVATE_KEY_FILE")
         .env_remove("PATCHULA_WEBHOOK_SECRET_FILE")
         .env_remove("PATCHULA_RECHECK")
@@ -321,6 +322,49 @@ fn settings_diagnostics_reach_check_and_server_startup() {
     let diagnostic = log["fields"]["error"].as_str().unwrap();
     assert!(diagnostic.contains("server.pkl") && diagnostic.contains("concurrency"));
     assert!(diagnostic.contains('│'), "{diagnostic}");
+}
+
+#[test]
+fn serve_token_file_replaces_the_key_and_rejects_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("server.pkl");
+    std::fs::write(
+        &settings,
+        "amends \"PatchulaSettings.pkl\"\nserver { allowedInstallations { 42 } }\n",
+    )
+    .unwrap();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "must-not-appear\ninvalid").unwrap();
+    for flag in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_patchula"));
+        command
+            .args(["serve", "--app-id", "1", "--settings"])
+            .arg(&settings)
+            .arg("--cache")
+            .arg(dir.path().join("cache"))
+            .env_clear()
+            .env("PATCHULA_WEBHOOK_SECRET", "test-webhook-secret");
+        if flag {
+            command.arg("--installation-token-file").arg(&token);
+        } else {
+            command.env("PATCHULA_INSTALLATION_TOKEN_FILE", &token);
+        }
+        let output = command.output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains("installation token"), "{error}");
+        assert!(!error.contains("must-not-appear"));
+        let conflict = command
+            .env("PATCHULA_APP_PRIVATE_KEY", "must-not-appear")
+            .output()
+            .unwrap();
+        assert_eq!(conflict.status.code(), Some(2));
+        assert!(
+            !String::from_utf8(conflict.stderr)
+                .unwrap()
+                .contains("must-not-appear")
+        );
+    }
 }
 
 #[test]
@@ -350,6 +394,7 @@ fn server_startup_errors_are_json_and_never_echo_secret_values() {
             "PATCHULA_WEBHOOK_SECRET",
             "test-webhook-secret-must-not-appear",
         )
+        .env_remove("PATCHULA_INSTALLATION_TOKEN_FILE")
         .env_remove("PATCHULA_APP_PRIVATE_KEY_FILE")
         .env_remove("PATCHULA_WEBHOOK_SECRET_FILE")
         .env_remove("PATCHULA_RECHECK")

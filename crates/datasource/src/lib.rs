@@ -131,6 +131,7 @@ impl Error {
             )
             | Error::Github(
                 GithubError::Configuration
+                | GithubError::TokenFile
                 | GithubError::Url
                 | GithubError::Cache
                 | GithubError::Graphql(_)

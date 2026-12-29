@@ -16,6 +16,7 @@ description: "The environment variables patchula reads, the commands that use th
 | `BASH_COMPLETION_USER_DIR` | `completion` | overrides `XDG_DATA_HOME` for `completion bash --install` (first entry when colon-separated) |
 | `NU_VENDOR_AUTOLOAD_DIR` | `completion` | overrides `XDG_CONFIG_HOME` for `completion nu --install` |
 | `PATCHULA_APP_ID` | server | GitHub App ID |
+| `PATCHULA_INSTALLATION_TOKEN_FILE` | server | path to a [rotating token for one installation](/server/settings/#rotating-installation-token), instead of the App key |
 | `PATCHULA_APP_PRIVATE_KEY_FILE` | server | path to the App's PEM key |
 | `PATCHULA_APP_PRIVATE_KEY` | server | the PEM itself, instead of a file |
 | `PATCHULA_WEBHOOK_SECRET_FILE` | server | path to the webhook secret |

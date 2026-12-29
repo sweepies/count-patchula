@@ -160,6 +160,7 @@ impl Client {
             return Ok(None);
         }
         let (repository, permissions) = match access {
+            MiseAccess::Run if !self.github.allows_run_token_for_tools() => return Ok(None),
             MiseAccess::Run => return Ok(self.github.token().await.ok()),
             MiseAccess::Public => (
                 self.mise_repository

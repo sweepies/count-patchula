@@ -16,6 +16,7 @@ pub struct Reload(Arc<RwLock<Snapshot>>);
 struct Snapshot {
     settings: Settings,
     valid: bool,
+    pinned: Option<u64>,
     /// The modules the last refresh evaluated, so an unchanged file and
     /// imports skip evaluation.
     read: Option<Modules>,
@@ -25,8 +26,20 @@ impl Reload {
         Self(Arc::new(RwLock::new(Snapshot {
             settings,
             valid: true,
+            pinned: None,
             read: None,
         })))
+    }
+    /// A leased token always represents the same installation across reloads.
+    pub(crate) fn pin_installation(&self) -> Result<u64, crate::runtime::Error> {
+        let mut state = self.0.write().expect("settings lock");
+        let &[id] = state.settings.server.allowed_installations.as_slice() else {
+            return Err(crate::runtime::Error::new(
+                "an installation token file requires exactly one server.allowedInstallations entry",
+            ));
+        };
+        state.pinned = Some(id);
+        Ok(id)
     }
     pub fn current(&self) -> Settings {
         self.0.read().expect("settings lock").settings.clone()
@@ -49,6 +62,17 @@ impl Reload {
             .and_then(|settings| patchula_engine::settings::checked(settings, Some(path)));
         let mut state = self.0.write().expect("settings lock");
         state.read = read;
+        let result = result.and_then(|settings| {
+            if state
+                .pinned
+                .is_some_and(|id| settings.server.allowed_installations != [id])
+            {
+                return Err(miette::miette!(
+                    "restart to change the installation bound to the token file"
+                ));
+            }
+            Ok(settings)
+        });
         match result {
             Ok(settings) => {
                 if !state.valid || settings != state.settings {
@@ -86,6 +110,32 @@ fn modules(path: &Path) -> Option<Modules> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn token_file_pins_one_installation_across_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.pkl");
+        let write = |ids: &str| {
+            std::fs::write(&path, format!("amends \"PatchulaSettings.pkl\"\nserver {{ allowedInstallations {{ {ids} }} }}\n")).unwrap()
+        };
+        for ids in ["", "1; 2"] {
+            write(ids);
+            assert!(
+                Reload::new(Settings::load(&path).unwrap())
+                    .pin_installation()
+                    .is_err()
+            );
+        }
+        write("42");
+        let reload = Reload::new(Settings::load(&path).unwrap());
+        assert_eq!(reload.pin_installation().unwrap(), 42);
+        write("43");
+        reload.refresh(&path);
+        assert!(!reload.valid());
+        assert_eq!(reload.current().server.allowed_installations, [42]);
+        write("42");
+        reload.refresh(&path);
+        assert!(reload.valid());
+    }
     #[test]
     fn reload_keeps_last_good_settings_and_recovers() {
         let dir = tempfile::tempdir().unwrap();

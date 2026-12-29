@@ -19,6 +19,10 @@ pub trait Credentials: Send + Sync {
     fn invalidate<'a>(&'a self, _rejected: &'a str) -> Option<Invalidation<'a>> {
         None
     }
+    /// Whether a tool that normally needs a scoped token may use the run token instead.
+    fn allows_run_token_for_tools(&self) -> bool {
+        true
+    }
     /// A token narrowed to `repository` (`owner/name`) and `permissions`,
     /// for a tool the Count runs. Only a GitHub App installation can mint
     /// one, so every other credential answers `None` and the caller decides

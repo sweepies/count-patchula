@@ -63,6 +63,8 @@ pub(crate) const SENT: &[(&str, &str)] =
 pub enum Error {
     #[error("invalid GitHub client options or token")]
     Configuration,
+    #[error("cannot read a nonempty GitHub installation token from the configured file")]
+    TokenFile,
     #[error("invalid GitHub API URL or origin")]
     Url,
     /// The transport failed; only its redacted kind is kept.
@@ -314,6 +316,13 @@ impl Client {
             .token()
             .map(str::to_owned)
             .ok_or(Error::Configuration)
+    }
+
+    pub fn allows_run_token_for_tools(&self) -> bool {
+        self.0
+            .auth
+            .credentials()
+            .is_none_or(|credentials| credentials.allows_run_token_for_tools())
     }
 
     /// A token narrowed to `repository` and `permissions`, for a tool the

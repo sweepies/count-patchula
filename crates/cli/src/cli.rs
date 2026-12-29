@@ -351,6 +351,9 @@ pub struct Serve {
     /// PEM private key file; also PATCHULA_APP_PRIVATE_KEY_FILE.
     #[usage(long, value_name = "FILE")]
     pub private_key_file: Option<PathBuf>,
+    /// Rotating GitHub App installation token file instead of a private key; also PATCHULA_INSTALLATION_TOKEN_FILE.
+    #[usage(long, value_name = "FILE")]
+    pub installation_token_file: Option<PathBuf>,
     /// Webhook secret file; also PATCHULA_WEBHOOK_SECRET_FILE.
     #[usage(long, value_name = "FILE")]
     pub webhook_secret_file: Option<PathBuf>,

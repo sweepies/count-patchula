@@ -10,4 +10,4 @@ mod runtime;
 pub mod webhook;
 #[cfg(feature = "testing")]
 pub use runtime::testing;
-pub use runtime::{Options, serve};
+pub use runtime::{Authentication, Options, serve};

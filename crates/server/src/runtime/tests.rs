@@ -3475,7 +3475,7 @@ async fn serve_rejects_settings_the_engine_rules_refuse() {
         cache: dir.path().join("cache"),
         listen: "127.0.0.1:0".parse().unwrap(),
         app_id: 1,
-        private_key: Vec::new(),
+        authentication: Authentication::PrivateKey(Vec::new()),
         webhook_secret: b"secret".to_vec(),
         recheck: None,
         shutdown_timeout: Duration::from_secs(1),

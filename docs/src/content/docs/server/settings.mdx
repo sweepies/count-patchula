@@ -38,6 +38,11 @@ reference](/reference/settings/).
 
 ## Credentials and startup
 
+Use a private key to serve multiple installations or a
+[rotating installation token](#rotating-installation-token) for one.
+
+### Private key
+
 ```sh
 export PATCHULA_APP_ID=12345
 export PATCHULA_APP_PRIVATE_KEY_FILE=/etc/patchula/app.pem
@@ -58,3 +63,33 @@ with a fresh one. Keep the
 host clock synchronized; JWTs are issued 60 seconds in the past.
 
 See [Monitoring](/server/monitoring/) for readiness checks and saved reports.
+
+### Rotating installation token
+
+If a lease manager already mints GitHub App installation tokens, mount its
+output in the server and set `server.allowedInstallations` to the single
+installation ID as in the example above. Keep the App ID and webhook secret.
+Remove both private key variables and omit `--private-key-file`.
+
+```sh
+export PATCHULA_APP_ID=12345
+export PATCHULA_INSTALLATION_TOKEN_FILE=/run/secrets/github/token
+export PATCHULA_WEBHOOK_SECRET_FILE=/run/secrets/github/webhook-secret
+patchula serve --settings /etc/patchula/settings.pkl --cache /var/lib/patchula
+```
+
+You can also pass the path with `--installation-token-file`. The file holds
+just the token, with an optional trailing newline. Have the lease manager
+replace it before expiry. Mount the directory so replacements reach the
+server. The Count opens the path each time he needs a token. An empty or
+unreadable file fails authentication until a valid token is available.
+
+Every renewal must cover the same App, installation and full installation
+permissions. The Count trusts the operator to pair the file with those IDs.
+Changing the installation requires a restart.
+
+App webhooks and scheduled sweeps still trigger updates. The Count cannot
+request webhook redelivery, resolve events without an installation ID or
+offer remote CLI runs in this mode. He cannot mint repository-scoped tokens,
+so mise lookups run anonymously and updates requiring `actions.lock` are
+skipped. Private mise lookups may fail.

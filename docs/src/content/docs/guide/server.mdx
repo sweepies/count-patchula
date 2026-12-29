@@ -4,7 +4,9 @@ description: "Run patchula serve as a GitHub App: webhooks, scheduled sweeps, da
 ---
 
 Run `patchula serve` once for all the repositories you maintain. The
-server signs in as your GitHub App and renews installation tokens for you.
+server can sign in with your GitHub App key or read a
+[rotating installation token](/server/settings/#rotating-installation-token)
+from a file for one installation.
 You can manage updates from GitHub and leave the lockfile tools on the server.
 
 ## Why run a server?
@@ -29,7 +31,7 @@ You can manage updates from GitHub and leave the lockfile tools on the server.
    `https://patchula.example.com/webhook`, replacing the hostname with
    yours. Install it on the repositories you want to maintain.
 3. **[Configure the server](/server/settings/).** Supply the App ID,
-   private key and webhook secret. Check which installations and
+   webhook secret and either a private key or an installation token file. Check which installations and
    repositories the settings allow. Repositories with `patchula.pkl`
    on the default branch can receive PRs once the server starts.
 4. **[Deploy](/server/deployment/) and [check readiness](/server/monitoring/).**

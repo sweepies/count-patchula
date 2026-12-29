@@ -44,7 +44,7 @@ pub struct Error {
     cause: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 impl Error {
-    fn new(message: &'static str) -> Self {
+    pub(crate) fn new(message: &'static str) -> Self {
         Self {
             message,
             cause: None,
@@ -79,12 +79,16 @@ impl std::error::Error for Error {
             .map(|cause| cause as &(dyn std::error::Error + 'static))
     }
 }
+pub enum Authentication {
+    PrivateKey(Vec<u8>),
+    InstallationTokenFile(PathBuf),
+}
 pub struct Options {
     pub settings: PathBuf,
     pub cache: PathBuf,
     pub listen: std::net::SocketAddr,
     pub app_id: u64,
-    pub private_key: Vec<u8>,
+    pub authentication: Authentication,
     pub webhook_secret: Vec<u8>,
     pub recheck: Option<patchula_words::Recheck>,
     pub shutdown_timeout: Duration,
@@ -128,12 +132,22 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
     let transport: Arc<dyn Transport> = Arc::new(
         patchula_http::Network::new().map_err(Error::cause("cannot create HTTP transport"))?,
     );
-    let app = App::new(
-        options.app_id,
-        &options.private_key,
-        transport.clone(),
-        &patchula_engine::settings::github_options(&settings.current()),
-    )
+    let github = patchula_engine::settings::github_options(&settings.current());
+    let app = match options.authentication {
+        Authentication::PrivateKey(key) => {
+            App::new(options.app_id, &key, transport.clone(), &github)
+        }
+        Authentication::InstallationTokenFile(path) => {
+            let installation = settings.pin_installation()?;
+            App::from_token_file(
+                options.app_id,
+                installation,
+                path,
+                transport.clone(),
+                &github,
+            )
+        }
+    }
     .map_err(Error::cause("invalid GitHub App credentials"))?;
     // Lookups and lockfile jobs run the mise on PATH, the image's own.
     match patchula_tools::mise_on_path() {
@@ -150,8 +164,12 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         .await
         .map_err(Error::cause("GitHub App authentication failed"))?;
     // Without a client ID the CLI cannot sign in, but webhooks still work.
-    let client_id = app.client_id().await.ok();
-    if client_id.is_none() {
+    let client_id = if app.can_sign() {
+        app.client_id().await.ok()
+    } else {
+        None
+    };
+    if app.can_sign() && client_id.is_none() {
         tracing::warn!(target: "patchula_server", "cannot read the App's client ID; remote runs are unavailable");
     }
     // Advertising a server the CLI cannot sign in to would only send users to an error.
@@ -190,20 +208,23 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
         settings.clone(),
         bot.clone(),
         options.webhook_secret,
-    )
-    .with_app(app.clone());
-    let api = crate::remote::Api::new(crate::remote::Parts {
-        app: app.clone(),
-        client_id,
-        bot: bot.clone(),
-        transport: transport.clone(),
-        cache: cache.clone(),
-        settings: settings.clone(),
-        accepting: webhook.accepting.clone(),
-        runner: runner.clone(),
-    });
+    );
+    let webhook = if app.can_sign() {
+        let api = crate::remote::Api::new(crate::remote::Parts {
+            app: app.clone(),
+            client_id,
+            bot: bot.clone(),
+            transport: transport.clone(),
+            cache: cache.clone(),
+            settings: settings.clone(),
+            accepting: webhook.accepting.clone(),
+            runner: runner.clone(),
+        });
+        webhook.with_app(app.clone()).with_api(api)
+    } else {
+        webhook
+    };
     let webhook = webhook
-        .with_api(api)
         .with_acknowledger(runner.clone())
         .with_visibility(runner.clone());
     let poller = Arc::new(crate::poller::Poller::new(
@@ -231,10 +252,12 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
             tokio::select! { _ = tokio::time::sleep(Duration::from_secs(1)) => {}, _ = reload_stop.changed() => {} }
         }
     });
-    let redelivery = tokio::spawn(crate::redelivery::run(
-        crate::redelivery::Redelivery::new(app.clone(), cache.clone()),
-        stopped.clone(),
-    ));
+    let redelivery = app.can_sign().then(|| {
+        tokio::spawn(crate::redelivery::run(
+            crate::redelivery::Redelivery::new(app.clone(), cache.clone()),
+            stopped.clone(),
+        ))
+    });
     let maintenance = tokio::spawn(maintenance(
         app,
         cache,
@@ -255,10 +278,12 @@ async fn serve_with_settings(options: Options, settings: Reload) -> Result<(), E
     )
     .await;
     maintenance.abort();
-    redelivery.abort();
+    if let Some(task) = redelivery {
+        task.abort();
+        let _ = task.await;
+    }
     reload.abort();
     let _ = maintenance.await;
-    let _ = redelivery.await;
     let _ = reload.await;
     // Closing the file would release it too; this says so.
     let _ = lock.unlock();

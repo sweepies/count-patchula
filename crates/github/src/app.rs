@@ -137,10 +137,18 @@ type MintSlot = Arc<Mutex<Option<CachedToken>>>;
 /// One repository's cached id, locked while it is read.
 type IdSlot = Arc<Mutex<Option<u64>>>;
 
+enum Auth {
+    Sign(EncodingKey),
+    File {
+        installation: u64,
+        path: std::path::PathBuf,
+    },
+}
+
 /// Deliberately no Debug implementation: contains the signing key and access tokens.
 pub struct App {
     id: u64,
-    key: EncodingKey,
+    auth: Auth,
     api_url: Url,
     transport: Arc<dyn Transport>,
     /// One slot per mint, so a mint for one installation never waits on
@@ -165,14 +173,37 @@ impl App {
         transport: Arc<dyn Transport>,
         options: &crate::Options,
     ) -> Result<Arc<Self>> {
+        let key = EncodingKey::from_rsa_pem(pem).map_err(|_| Error::Configuration)?;
+        Self::build(id, Auth::Sign(key), transport, options)
+    }
+    pub fn from_token_file(
+        id: u64,
+        installation: u64,
+        path: std::path::PathBuf,
+        transport: Arc<dyn Transport>,
+        options: &crate::Options,
+    ) -> Result<Arc<Self>> {
+        if !valid_id(installation) {
+            return Err(Error::Configuration);
+        }
+        Self::build(id, Auth::File { installation, path }, transport, options)
+    }
+    pub fn can_sign(&self) -> bool {
+        matches!(self.auth, Auth::Sign(_))
+    }
+    fn build(
+        id: u64,
+        auth: Auth,
+        transport: Arc<dyn Transport>,
+        options: &crate::Options,
+    ) -> Result<Arc<Self>> {
         if id == 0 {
             return Err(Error::Configuration);
         }
         crate::Client::check_options(options)?;
-        let key = EncodingKey::from_rsa_pem(pem).map_err(|_| Error::Configuration)?;
         Ok(Arc::new(Self {
             id,
-            key,
+            auth,
             api_url: crate::api_root(&options.api_url),
             transport,
             tokens: Default::default(),
@@ -194,10 +225,34 @@ impl App {
     pub fn id(&self) -> u64 {
         self.id
     }
-    /// Resolve only this App's installation, authenticated with its JWT.
+    /// Resolve membership through the App JWT or the leased token's repository list.
     pub async fn repository_installation(&self, repo: &str) -> Result<Option<u64>> {
         if !valid_repo(repo) {
             return Err(Error::Configuration);
+        }
+        if let Auth::File { installation, .. } = self.auth {
+            // A successful GET /repos/... alone would admit any public repository.
+            let mut found = false;
+            walk(
+                self.url("installation/repositories?per_page=100")?,
+                1000,
+                |target| self.url(target),
+                |url| async move {
+                    let token = self.token_at(installation, Utc::now().timestamp()).await?;
+                    self.request_as(Method::GET, url, &token, None).await
+                },
+                |response| {
+                    let page: crate::model::InstallationRepositories =
+                        serde_json::from_slice(&response.body).map_err(|_| Error::Json)?;
+                    found = page
+                        .repositories
+                        .iter()
+                        .any(|r| r.full_name.eq_ignore_ascii_case(repo));
+                    Ok(found)
+                },
+            )
+            .await?;
+            return Ok(found.then_some(installation));
         }
         self.lookup_installation(&format!("repos/{repo}/installation"))
             .await
@@ -225,6 +280,9 @@ impl App {
             .ok_or(Error::Json)
     }
     fn jwt(&self, now: i64) -> Result<String> {
+        let Auth::Sign(key) = &self.auth else {
+            return Err(Error::Configuration);
+        };
         jsonwebtoken::encode(
             &Header::new(Algorithm::RS256),
             &Claims {
@@ -232,7 +290,7 @@ impl App {
                 exp: now + JWT_LIFETIME,
                 iss: self.id.to_string(),
             },
-            &self.key,
+            key,
         )
         .map_err(|_| Error::Configuration)
     }
@@ -300,8 +358,24 @@ impl App {
             .await?;
         serde_json::from_slice(&response.body).map_err(|_| Error::Json)
     }
-    /// Authenticates the signing key with GitHub and returns the app's canonical bot login.
+    /// Authenticates the credentials with GitHub and returns the app's canonical bot login.
     pub async fn bot_login(&self) -> Result<String> {
+        if let Auth::File { installation, .. } = self.auth {
+            let token = self.token_at(installation, Utc::now().timestamp()).await?;
+            let value = self
+                .request_json_as(
+                    Method::POST,
+                    "graphql",
+                    &token,
+                    Some(json!({"query":"query { viewer { login } }"})),
+                )
+                .await?;
+            return value["data"]["viewer"]["login"]
+                .as_str()
+                .filter(|login| login.ends_with("[bot]"))
+                .map(str::to_owned)
+                .ok_or(Error::Json);
+        }
         let value = self
             .request_json(Method::GET, "app", Utc::now().timestamp())
             .await?;
@@ -334,6 +408,9 @@ impl App {
             .ok_or(Error::Json)
     }
     pub async fn installations(&self) -> Result<Vec<u64>> {
+        if let Auth::File { installation, .. } = self.auth {
+            return Ok(vec![installation]);
+        }
         let mut ids = Vec::new();
         walk(
             self.url("app/installations?per_page=100")?,
@@ -430,6 +507,20 @@ impl App {
     async fn token_at(&self, id: u64, now: i64) -> Result<String> {
         if !valid_id(id) {
             return Err(Error::Configuration);
+        }
+        if let Auth::File { installation, path } = &self.auth {
+            if *installation != id {
+                return Err(Error::Configuration);
+            }
+            // Open the path anew so replacing a mounted secret takes effect immediately.
+            let mut token = tokio::fs::read_to_string(path)
+                .await
+                .map_err(|_| Error::TokenFile)?;
+            token.truncate(token.trim_end_matches(['\r', '\n']).len());
+            if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Error::TokenFile);
+            }
+            return Ok(token);
         }
         Ok(self
             .mint(
@@ -626,10 +717,16 @@ impl Credentials for Installation {
     fn invalidate<'a>(&'a self, rejected: &'a str) -> Option<Invalidation<'a>> {
         Some(Box::pin(self.app.invalidate(self.id, rejected)))
     }
+    fn allows_run_token_for_tools(&self) -> bool {
+        false
+    }
     fn mints_scoped_tokens(&self) -> bool {
-        true
+        self.app.can_sign()
     }
     fn repository_id(&self, repository: &str) -> Option<RepositoryId<'_>> {
+        if !self.app.can_sign() {
+            return None;
+        }
         let repository = repository.to_owned();
         Some(Box::pin(async move {
             self.app
@@ -638,6 +735,9 @@ impl Credentials for Installation {
         }))
     }
     fn scoped_token(&self, repository: &str, permissions: Permissions) -> Option<Token<'_>> {
+        if !self.app.can_sign() {
+            return None;
+        }
         let app = self.app.clone();
         let installation = self.id;
         let repository = repository.to_owned();
@@ -659,6 +759,75 @@ mod tests {
     use patchula_http::{Exchange, Response};
     use patchula_testkit::app_key::AppKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[tokio::test]
+    async fn token_file_follows_replacement_and_stays_with_one_installation() {
+        struct Leased;
+        impl Transport for Leased {
+            fn send(&self, request: Request) -> Exchange<'_> {
+                let (expected, body) = match request.url().path() {
+                    "/graphql" => (
+                        "Bearer first",
+                        json!({"data":{"viewer":{"login":"count[bot]"}}}),
+                    ),
+                    "/installation/repositories" => (
+                        "Bearer second",
+                        json!({"repositories":[{"full_name":"Demo/App"}]}),
+                    ),
+                    _ => panic!("unexpected App endpoint"),
+                };
+                assert_eq!(request.headers()[header::AUTHORIZATION], expected);
+                Box::pin(async move {
+                    Ok(Response {
+                        status: reqwest::StatusCode::OK,
+                        headers: Default::default(),
+                        body: serde_json::to_vec(&body).unwrap().into(),
+                        stale: None,
+                    })
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease");
+        std::fs::write(&path, "first\r\n").unwrap();
+        let app = App::from_token_file(
+            1,
+            42,
+            path.clone(),
+            Arc::new(Leased),
+            &crate::Options::default(),
+        )
+        .unwrap();
+        let credentials = app.installation(42);
+        assert_eq!(app.installations().await.unwrap(), [42]);
+        assert_eq!(app.bot_login().await.unwrap(), "count[bot]");
+        assert_eq!(credentials.token().await.unwrap(), "first");
+        assert!(app.installation(43).token().await.is_err());
+        assert!(!credentials.allows_run_token_for_tools());
+        assert!(!credentials.mints_scoped_tokens());
+        assert!(
+            credentials
+                .scoped_token("demo/app", Permissions::MetadataRead)
+                .is_none()
+        );
+        let next = dir.path().join("next");
+        std::fs::write(&next, "second").unwrap();
+        std::fs::rename(next, &path).unwrap();
+        assert_eq!(credentials.token().await.unwrap(), "second");
+        assert_eq!(
+            app.repository_installation("demo/app").await.unwrap(),
+            Some(42)
+        );
+        assert_eq!(
+            app.repository_installation("demo/other").await.unwrap(),
+            None
+        );
+        for invalid in ["\n", "invalid\ntoken", " "] {
+            std::fs::write(&path, invalid).unwrap();
+            assert_eq!(credentials.token().await, Err(Error::TokenFile));
+        }
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(credentials.token().await, Err(Error::TokenFile));
+    }
     struct Offline(AtomicUsize, Vec<u8>);
     impl Transport for Offline {
         fn send(&self, request: Request) -> Exchange<'_> {
