@@ -14,7 +14,8 @@ description: "Trace events, retries and periodic sweeps through the server queue
 | Sweep schedule | Repositories due for a [sweep](#quiet-sweeps) |
 
 Use `triggers` to disable individual events. The server acknowledges and
-ignores its own events, disallowed repositories and unrelated events.
+ignores its own events, disallowed repositories and unrelated events. Completed
+checks on its own PRs are the exception: GitHub sends those in its name.
 Restarting resumes queued work without starting a sweep.
 
 **Completed checks.** The server identifies PRs from saved receipts.
