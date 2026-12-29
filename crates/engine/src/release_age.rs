@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use patchula_config::PackageId;
 use patchula_datasource::{Client, Published};
 use patchula_lockfiles::{Failure, GeneratedFile, Work, refreshes};
-use patchula_manager::{Releases, roles};
+use patchula_manager::Releases;
 use patchula_versioning::Ecosystem;
 use patchula_words::LookupErrorKind;
 use std::collections::BTreeMap;
@@ -38,11 +38,10 @@ pub(crate) async fn check(
 ) -> Result<(), Failure> {
     let mut checks = Vec::new();
     for (path, file) in files {
-        let leaf = roles::leaf(path);
         let wait = work
             .jobs
             .iter()
-            .filter(|job| refreshes(job.ecosystem, leaf))
+            .filter(|job| refreshes(job.ecosystem, path))
             .map(|job| job.wait_hours)
             .max()
             .unwrap_or(0);
