@@ -85,11 +85,17 @@ registry requests.
    Validated declarations and policy decide which results to keep. A manual
    retry fetches the answer again.
 2. **Plan reads.** When extraction finishes, start catalog reads and OSV
-   queries, with up to sixteen chunks of 250 queries in flight. Current refs
-   wait for prefetch so they can reuse its results. Go modules, images and
-   everything else advance side by side: a Go module's dates follow its
-   listing without waiting for OSV, and an image's digests and SBOMs follow
-   its tag list without waiting for the other registries.
+   queries, with up to sixteen chunks of 250 queries in flight. Each
+   repository records its eligible queries before the batch combines them.
+   A dependency gets a query only when the engine and repository enable
+   checks, policy includes it and OSV covers its version. The same record
+   identifies the lockfile entries to promote, the repository's advisory
+   inputs and which repositories to warn if the batch fails.
+
+   Current refs wait for prefetch so they can reuse its results. Go modules
+   and images advance independently. A Go module's dates follow its listing
+   without waiting for OSV, and an image's digests and SBOMs follow its tag
+   list without waiting for the other registries.
 3. **Revisit vulnerable packages.** Once advisories arrive, promote affected
    lockfile-only packages and read vulnerable dependencies' catalogs live.
    This lets a new fix appear while a cached listing is still fresh. Dates a

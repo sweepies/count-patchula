@@ -1,7 +1,7 @@
 //! What a complete repository's inputs list: an advisory input is public
 //! only when no operator entry covers OSV, exactly when the listing behind
 //! it is a public row, and each repository lists only the OSV queries its
-//! own image comparisons asked.
+//! own dependencies, lockfiles and image comparisons asked.
 use patchula_cache::{
     Cache,
     watch::{Input, Kind},
@@ -187,6 +187,217 @@ async fn advisory_inputs_match_the_scope_of_the_listing_rows() {
     assert_eq!(run("entered-too", vec![osv_entry()]).await, (false, 1));
     assert_eq!(run("entered", vec![osv_entry()]).await, (false, 0));
     transcripts();
+}
+
+/// Both manifests and lockfiles contribute to the same OSV batch. Only
+/// the opted-out repository also locks itoa, which must stay out of it.
+async fn mixed_advisories(outage: bool) -> (patchula_report::Report, patchula_engine::Settled) {
+    let github = Arc::new(FakeGitHub::new("demo/both"));
+    let mut repositories = Vec::new();
+    for (repo, settings) in [
+        ("demo/both", ""),
+        ("demo/locked", ""),
+        ("demo/off", "security { advisories = false }"),
+        ("demo/ignored", r#"ignore { "lodash"; "time" }"#),
+    ] {
+        if repo != "demo/both" {
+            github.add_repository(repo, true);
+        }
+        let mut lock = r#"version = 4
+
+[[package]]
+name = "time"
+version = "0.3.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#
+        .to_owned();
+        if repo == "demo/off" {
+            lock.push_str(
+                r#"
+[[package]]
+name = "itoa"
+version = "1.0.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#,
+            );
+        }
+        let mut files = BTreeMap::from([
+            (
+                "patchula.pkl".into(),
+                format!(
+                    r#"amends "PatchulaConfig.pkl"
+managers = new Listing {{ "npm"; "cargo" }}
+defaults {{ waitHours = 0 }}
+{settings}
+"#
+                ),
+            ),
+            (
+                "Cargo.toml".into(),
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n".into(),
+            ),
+            ("Cargo.lock".into(), lock),
+        ]);
+        if repo != "demo/locked" {
+            files.insert(
+                "package.json".into(),
+                r#"{"dependencies":{"lodash":"4.17.11"}}"#.into(),
+            );
+        }
+        github.seed_files_on(repo, "main", "head", &files, vec![]);
+        repositories.push(repo.to_owned());
+    }
+    let hosts = Arc::new(Hosts::new(github));
+    hosts.script("registry.npmjs.org", |request, _| {
+        assert_eq!(request.url().path(), "/lodash");
+        ok(
+            json!({"dist-tags":{"latest":"4.17.21"},"versions":{"4.17.11":{},"4.17.21":{}}})
+                .to_string()
+                .into_bytes(),
+        )
+    });
+    hosts.script("index.crates.io", |request, _| {
+        assert_eq!(request.url().path(), "/ti/me/time");
+        ok(
+            br#"{"vers":"0.3.20","yanked":false,"pubtime":"2025-01-01T00:00:00Z"}
+{"vers":"0.3.23","yanked":false,"pubtime":"2026-01-01T00:00:00Z"}
+"#
+            .to_vec(),
+        )
+    });
+    hosts.script("api.osv.dev", move |request, body| {
+        let modified = "2026-01-01T00:00:00Z";
+        let record = |id: &str, ecosystem: &str, name: &str, fixed: &str| {
+            json!({
+                "id":id,"modified":modified,
+                "affected":[{"package":{"ecosystem":ecosystem,"name":name},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":fixed}]}]}]
+            })
+        };
+        let response = match request.url().path() {
+            "/v1/querybatch" => {
+                assert_eq!(
+                    body["queries"],
+                    json!([
+                        {"package":{"ecosystem":"crates.io","name":"time"},"version":"0.3.20"},
+                        {"package":{"ecosystem":"npm","name":"lodash"},"version":"4.17.11"}
+                    ])
+                );
+                if outage {
+                    return Response {
+                        status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                        ..ok(br#"{"error":"backend error"}"#.to_vec())
+                    };
+                }
+                json!({"results":[
+                    {"vulns":[{"id":"RUSTSEC-2020-0071","modified":modified}]},
+                    {"vulns":[{"id":"GHSA-35jh-r3h4-6jhm","modified":modified}]}
+                ]})
+            }
+            "/v1/vulns/RUSTSEC-2020-0071" => {
+                record("RUSTSEC-2020-0071", "crates.io", "time", "0.3.23")
+            }
+            "/v1/vulns/GHSA-35jh-r3h4-6jhm" => {
+                record("GHSA-35jh-r3h4-6jhm", "npm", "lodash", "4.17.21")
+            }
+            path => panic!("unexpected OSV read {path}"),
+        };
+        ok(response.to_string().into_bytes())
+    });
+    let cache = Cache::open(":memory:", Default::default()).await.unwrap();
+    let engine = Engine::with_transport("offline", cache, 4, hosts)
+        .unwrap()
+        .with_versions_host(false)
+        .with_advisories();
+    let (report, settled) = engine
+        .lookup_settled_at(
+            Options {
+                repositories,
+                ..Default::default()
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    transcripts();
+    for row in &report.repositories {
+        assert_eq!(row.status, patchula_report::Status::Complete, "{row:?}");
+        assert!(row.lookup_failures.is_empty(), "{row:?}");
+    }
+    let inputs = |repo: &str| {
+        of(&settled[repo], Kind::Advisory)
+            .into_iter()
+            .map(|input| input.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(inputs("demo/both"), ["time", "lodash"]);
+    assert_eq!(inputs("demo/locked"), ["time"]);
+    assert!(inputs("demo/off").is_empty());
+    assert!(inputs("demo/ignored").is_empty());
+    (report, settled)
+}
+
+#[tokio::test]
+async fn shared_advisories_only_affect_eligible_dependencies_and_lockfiles() {
+    let (report, settled) = mixed_advisories(false).await;
+    for row in &report.repositories {
+        assert!(row.warnings.is_empty(), "{row:?}");
+        let deps: BTreeMap<_, _> = row
+            .package_files
+            .iter()
+            .flat_map(|file| &file.dependencies)
+            .map(|dep| (dep.name.as_str(), dep))
+            .collect();
+        match row.repository.as_str() {
+            "demo/both" | "demo/locked" => {
+                assert_eq!(deps["time"].updates[0].fixes, ["RUSTSEC-2020-0071"]);
+                if row.repository == "demo/both" {
+                    assert_eq!(deps["lodash"].updates[0].fixes, ["GHSA-35jh-r3h4-6jhm"]);
+                }
+            }
+            "demo/off" | "demo/ignored" => {
+                assert!(!deps.contains_key("time"));
+                assert!(
+                    deps["lodash"]
+                        .metadata
+                        .as_ref()
+                        .unwrap()
+                        .advisories
+                        .is_empty()
+                );
+                assert!(
+                    of(&settled[&row.repository], Kind::Catalog)
+                        .iter()
+                        .all(|input| input.name != "time")
+                );
+                if row.repository == "demo/off" {
+                    let update = &deps["lodash"].updates[0];
+                    assert!(update.fixes.is_empty());
+                    assert!(!update.policy.as_ref().unwrap().skip_pr_limits);
+                }
+            }
+            other => panic!("unexpected repository {other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_advisory_batch_warns_only_repositories_that_asked() {
+    let (report, settled) = mixed_advisories(true).await;
+    for row in &report.repositories {
+        let inputs = of(&settled[&row.repository], Kind::Advisory);
+        assert!(inputs.iter().all(|input| input.content.is_none()));
+        if inputs.is_empty() {
+            assert!(row.warnings.is_empty(), "{row:?}");
+        } else {
+            assert_eq!(row.warnings.len(), 1, "{row:?}");
+            assert_eq!(row.warnings[0].scope, patchula_report::Scope::Repository);
+            assert!(
+                row.warnings[0].message.contains("OSV.dev failed"),
+                "{row:?}"
+            );
+        }
+    }
 }
 
 /// An image index for `architecture` whose SBOM lists `sources` as Debian

@@ -8,7 +8,7 @@
 //! reads: one definition of what a run read. Test builds check it: every
 //! read the lookup stages send to a source, and every digest each
 //! repository's report reads, is logged, and a run whose repositories'
-//! inputs miss one fails (see [`uncovered`]).
+//! inputs miss one fails.
 use super::lookup::RepoHint;
 use super::*;
 use chrono::{DateTime, Utc};
@@ -63,6 +63,7 @@ pub(crate) fn digest_key(key: &DigestKey) -> String {
 /// The reads `reads` logged that no input in `inputs` lists, each named
 /// by its kind and key. Refs and mutable tags are one family: the same
 /// digest key read either way is covered by either.
+#[cfg(any(test, feature = "testing"))]
 pub(crate) fn uncovered<'a>(reads: &Reads, inputs: impl Iterator<Item = &'a Input>) -> Vec<String> {
     let family = |kind: Kind| match kind {
         Kind::Tag => Kind::Ref,
@@ -141,7 +142,7 @@ impl Engine {
     /// scope) only where [`Engine::public_read`] says what it read is.
     pub(super) fn run_inputs(
         &self,
-        hints: &[RepoHint],
+        hints: &BTreeMap<String, RepoHint>,
         work: &[Work],
         lookups: &Lookups,
         sent: &SentImages,
@@ -152,11 +153,8 @@ impl Engine {
         let advisory_bound = self.http.advisory_freshness().as_millis() as i64;
         let mut catalog_contents: BTreeMap<&LookupKey, Option<String>> = BTreeMap::new();
         let mut inputs = BTreeMap::new();
-        for hint in hints {
-            let Some(repo) = work
-                .iter()
-                .find(|repo| repo.report.repository == hint.repository)
-            else {
+        for repo in work {
+            let Some(hint) = hints.get(&repo.report.repository) else {
                 continue;
             };
             let mut rows = Vec::new();
@@ -213,23 +211,23 @@ impl Engine {
                 content,
                 max_age_ms: advisory_bound,
             };
-            for query in &hint.advisories {
-                let content = (!lookups.advisories_failed).then(|| listed(query));
+            for query in hint.advisories.keys() {
+                let content = lookups.advisory_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.advisories_public, content));
             }
             let sbom_queries = lookups
                 .image_queries
-                .get(&hint.repository)
+                .get(&repo.report.repository)
                 .into_iter()
                 .flatten()
-                .filter(|query| !hint.advisories.contains(*query));
+                .filter(|query| !hint.advisories.contains_key(*query));
             for query in sbom_queries {
                 let content = lookups.osv_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.image_listing_public, content));
             }
             for query in lookups
                 .repository_queries
-                .get(&hint.repository)
+                .get(&repo.report.repository)
                 .into_iter()
                 .flatten()
             {
@@ -295,7 +293,7 @@ impl Engine {
                     lookups.image_digests.get(key),
                 ));
             }
-            inputs.insert(hint.repository.clone(), rows);
+            inputs.insert(repo.report.repository.clone(), rows);
         }
         inputs
     }

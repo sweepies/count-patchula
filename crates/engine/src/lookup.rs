@@ -189,7 +189,7 @@ pub(super) struct Plan {
     current_refs: BTreeMap<DigestKey, bool>,
     /// The lookup hint of each repository with an evaluator; a complete
     /// one's replaces its stored hint once the run's mutable tags are known.
-    hints: Vec<RepoHint>,
+    hints: BTreeMap<String, RepoHint>,
     /// OSV queries to ask, and whether a manual retry revalidates each.
     advisories: BTreeMap<patchula_datasource::AdvisoryQuery, bool>,
     /// The versions each catalog's lookup describes.
@@ -202,7 +202,6 @@ pub(super) struct Plan {
 /// with an evaluator has one, so every read a run sends is some
 /// repository's; only a complete one's is saved or settled.
 pub(super) struct RepoHint {
-    pub(super) repository: String,
     /// The repository was complete when the plan was made; only then is
     /// its hint saved.
     complete: bool,
@@ -213,9 +212,10 @@ pub(super) struct RepoHint {
     pub(super) packages: BTreeSet<String>,
     /// The hint stored before the run.
     known: Option<LookupHint>,
-    /// The OSV queries the repository's dependencies and lockfile packages
-    /// asked.
-    pub(super) advisories: BTreeSet<patchula_datasource::AdvisoryQuery>,
+    /// Each OSV query this repository asked, with the indices in
+    /// `Work::locked` to promote if OSV finds a vulnerability. Direct
+    /// dependencies already carry their query in `Needs`.
+    pub(super) advisories: BTreeMap<patchula_datasource::AdvisoryQuery, Vec<usize>>,
 }
 impl RepoHint {
     /// The hint saved for the next run: the plan's catalogs and current
@@ -715,25 +715,19 @@ impl Engine {
     /// evaluator exists. `retried` marks a manual retry this run.
     pub(super) fn needs(&self, repo: &Work, dep: &Dependency, retried: bool) -> Needs {
         let config = repo.config.as_ref();
-        // The query is kept even without an evaluator: another repository's
-        // dependency may have fetched what they share. A catalog is not: a
-        // dependency without an evaluator reads none.
-        let advisory = patchula_lookup::advisory_query(dep);
         let Some(eval) = &repo.evaluator else {
             return Needs {
-                advisory,
                 revalidate: retried,
                 ..Needs::default()
             };
         };
         let ignored = eval.ignored(dep);
+        let advisories =
+            !ignored && self.advisories && config.is_some_and(|c| c.security.advisories);
         // An image needs its tags to find repository advisories even
         // when only security.apply enables version updates.
         let versions = eval.needs_lookup(dep)
-            || (dep.source == Source::Docker
-                && self.advisories
-                && config.is_some_and(|c| c.security.advisories)
-                && eval.security_fix_reads_catalog(dep));
+            || (dep.source == Source::Docker && advisories && eval.security_fix_reads_catalog(dep));
         let forge = eval.needs_forge_catalog(dep);
         let digest_policy = eval.digest_policy_applies(dep);
         let current_ref = (dep.proposing().pin.commit
@@ -764,42 +758,19 @@ impl Engine {
             catalog_key,
             versions,
             forge,
-            advisory,
+            advisory: advisories
+                .then(|| patchula_lookup::advisory_query(dep))
+                .flatten(),
             image_matches: None,
             current_ref,
             digest_policy,
             ignored,
             image,
             sboms: image
-                && !ignored
+                && advisories
                 && dep.digest.is_some()
-                && self.advisories
-                && config
-                    .is_some_and(|config| config.security.advisories && config.security.images),
+                && config.is_some_and(|config| config.security.images),
             revalidate: retried,
-        }
-    }
-
-    /// The OSV query `needs`' advisories are fetched under this run: the
-    /// repository's settings must allow advisory lookups and policy must not
-    /// ignore the dependency. The raw query stays on `needs` either way,
-    /// since a batch-shared result may still be read for it.
-    fn advisory_fetch<'a>(
-        &self,
-        repo: &Work,
-        needs: &'a Needs,
-    ) -> Option<&'a patchula_datasource::AdvisoryQuery> {
-        if self.advisories
-            && repo.evaluator.is_some()
-            && repo
-                .config
-                .as_ref()
-                .is_some_and(|config| config.security.advisories)
-            && !needs.ignored
-        {
-            needs.advisory.as_ref()
-        } else {
-            None
         }
     }
 
@@ -847,9 +818,7 @@ impl Engine {
         }
         // Catalog reads wait for authoritative policy and checkbox state. Only
         // digest hints are speculative, so a warm cache hit sends no list read.
-        let mut asked = Vec::with_capacity(work.len());
         for repo in work.iter() {
-            let mut queries = BTreeSet::new();
             for dep in &repo.dependencies {
                 if let Some(key) = &dep.needs.catalog_key {
                     // A retry re-reads the dependency's catalog, as does
@@ -868,10 +837,6 @@ impl Engine {
                         .and_modify(|wait| *wait = (*wait).min(hours))
                         .or_insert(hours);
                 }
-                if let Some(query) = self.advisory_fetch(repo, &dep.needs) {
-                    flagged(&mut plan.advisories, query.clone(), dep.needs.revalidate);
-                    queries.insert(query.clone());
-                }
                 if let Some(reference) = &dep.needs.current_ref {
                     flagged(
                         &mut plan.current_refs,
@@ -880,23 +845,25 @@ impl Engine {
                     );
                 }
             }
-            if repo.evaluator.is_some() {
-                for locked in &repo.locked {
-                    let dep = locked.dependency();
-                    let needs = self.needs(repo, &dep, false);
-                    if let Some(query) = self.advisory_fetch(repo, &needs) {
-                        flagged(&mut plan.advisories, query.clone(), false);
-                        queries.insert(query.clone());
-                    }
-                }
-            }
-            asked.push(queries);
         }
         plan.candidates = catalog_candidates(work);
         // Replace per-repository hints only after successful extraction; the
         // mutable tags join them after digest resolution names the set.
-        for (repo, advisories) in work.iter().zip(asked) {
+        for repo in work.iter() {
             if repo.evaluator.is_some() {
+                let mut advisories = BTreeMap::<_, Vec<usize>>::new();
+                let mut ask = |needs: &Needs, locked: Option<usize>| {
+                    if let Some(query) = &needs.advisory {
+                        flagged(&mut plan.advisories, query.clone(), needs.revalidate);
+                        advisories.entry(query.clone()).or_default().extend(locked);
+                    }
+                };
+                for dep in &repo.dependencies {
+                    ask(&dep.needs, None);
+                }
+                for (i, locked) in repo.locked.iter().enumerate() {
+                    ask(&self.needs(repo, &locked.dependency(), false), Some(i));
+                }
                 let catalogs = repo
                     .dependencies
                     .iter()
@@ -916,20 +883,22 @@ impl Engine {
                     .iter()
                     .map(|dep| dep.package.clone())
                     .collect();
-                plan.hints.push(RepoHint {
-                    repository: repo.report.repository.clone(),
-                    complete: repo.report.status == Status::Complete,
-                    scope,
-                    hint: LookupHint {
-                        catalogs,
-                        digests,
-                        tags: BTreeSet::new(),
-                        images: BTreeSet::new(),
+                plan.hints.insert(
+                    repo.report.repository.clone(),
+                    RepoHint {
+                        complete: repo.report.status == Status::Complete,
+                        scope,
+                        hint: LookupHint {
+                            catalogs,
+                            digests,
+                            tags: BTreeSet::new(),
+                            images: BTreeSet::new(),
+                        },
+                        packages,
+                        known: discovery.known.get(&repo.report.repository).cloned(),
+                        advisories,
                     },
-                    packages,
-                    known: discovery.known.get(&repo.report.repository).cloned(),
-                    advisories,
-                });
+                );
             }
         }
         Ok(plan)
@@ -940,7 +909,7 @@ impl Engine {
     /// successful run's resolution, so a hint that outlives its run names
     /// only what a later run still wants.
     pub(super) async fn save_lookup_hints(&self, plan: &Plan, wanted: &Wanted) -> Result<()> {
-        for repo in plan.hints.iter().filter(|repo| repo.complete) {
+        for repo in plan.hints.values().filter(|repo| repo.complete) {
             let hint = repo.resolved(wanted);
             // An unchanged hint is not rewritten: each write is a writer
             // round trip and flushes the access-touch set.
@@ -1096,36 +1065,45 @@ impl Engine {
         lookups.advisories_public = self.public_read(&asked);
         lookups.digests = std::mem::take(&mut prefetched.digests);
         lookups.image_digests = std::mem::take(&mut prefetched.image_digests);
-        lookups.advisories = match advisories {
+        match advisories {
             Ok((records, listing, observed)) => {
+                lookups.advisories = records;
                 lookups.advisory_listing = listing;
                 lookups.advisory_observed = observed;
-                Ok(records)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                lookups.advisory_failure =
+                    Some(format!("advisory lookup on OSV.dev failed: {error}"));
+            }
         }
-        .unwrap_or_else(|error| {
-            lookups.advisories_failed = true;
-            for repo in work.iter_mut() {
-                if repo.evaluator.is_some()
-                    && repo.dependencies.iter().any(|dep| {
-                        !dep.needs.ignored
-                            && dep
-                                .needs
-                                .advisory
-                                .as_ref()
-                                .is_some_and(|q| plan.advisories.contains_key(q))
-                    })
-                {
-                    // Security proposals can vanish for any package.
-                    repo.report.warnings.push(Warning::new(
-                        Scope::Repository,
-                        format!("advisory lookup on OSV.dev failed: {error}"),
-                    ));
+        for repo in work.iter_mut() {
+            let Some(hint) = plan.hints.get(&repo.report.repository) else {
+                continue;
+            };
+            if hint.advisories.is_empty() {
+                continue;
+            }
+            if let Some(message) = &lookups.advisory_failure {
+                // Security proposals can vanish for any package.
+                repo.report
+                    .warnings
+                    .push(Warning::new(Scope::Repository, message));
+                continue;
+            }
+            // A lockfile-only package joins the dependencies once it is vulnerable.
+            for (query, entries) in &hint.advisories {
+                if entries.is_empty() || lookups.advisories.get(query).is_none_or(Vec::is_empty) {
+                    continue;
+                }
+                for &i in entries {
+                    let locked = &repo.locked[i];
+                    let mut dep = Dep::new(locked.dependency());
+                    dep.needs.advisory = Some(query.clone());
+                    dep.via = locked.via.clone();
+                    repo.dependencies.push(dep);
                 }
             }
-            BTreeMap::new()
-        });
+        }
         let (modules, module_catalogs, settled) = modules?;
         let (images, mut ahead) = images?;
         ahead.sboms.0.extend(current_reads);
@@ -1141,32 +1119,6 @@ impl Engine {
         lookups.settled = settled;
         lookups.digests.extend(refs);
         lookups.image_digests.extend(ahead.digests);
-        // A lockfile-only package joins the dependencies once it is vulnerable.
-        for repo in work.iter_mut() {
-            if repo.evaluator.is_none() {
-                continue;
-            }
-            let vulnerable: Vec<(Dependency, Vec<String>)> = repo
-                .locked
-                .iter()
-                .map(|locked| (locked.dependency(), locked.via.clone()))
-                .filter(|(dep, _)| {
-                    patchula_lookup::advisory_query(dep)
-                        .and_then(|q| lookups.advisories.get(&q))
-                        .is_some_and(|found| !found.is_empty())
-                })
-                .collect();
-            for (dependency, via) in vulnerable {
-                let needs = self.needs(repo, &dependency, false);
-                repo.dependencies.push(Dep {
-                    dependency,
-                    needs,
-                    evaluation: Evaluation::default(),
-                    via,
-                    sboms_fixed: false,
-                });
-            }
-        }
         // Boxed: its future is large.
         Box::pin(self.read_repository_advisories(work, lookups, &ahead.sboms.1, sent)).await;
         // A vulnerable dependency's fix may be newer than a catalog reused
