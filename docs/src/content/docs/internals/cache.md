@@ -355,7 +355,9 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   no such entry and its requests sent no credential; otherwise it is written
   scoped. A read predicted public that sent a credential is logged. The engine hands the datasource
   the rule and the scope digest as an `OsvAccess`, so a public advisory
-  input always stands for public rows.
+  input always stands for public rows. The same window keeps the advisories a
+  GitHub repository publishes on itself (`repository-advisories`), always
+  scoped to the credential that read them.
 
 Zero restores upstream freshness at once, also on an existing cache. Floors
 count from the original fetch time and are never extended by reads. `no-cache`

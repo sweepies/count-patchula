@@ -316,6 +316,7 @@ fn an_advisory_fix_keeps_its_own_pull_request() {
     let query = patchula_lookup::advisory_query(&deps[0]).unwrap();
     let found = vec![std::sync::Arc::new(Advisory {
         id: "GHSA-test".into(),
+        url: "https://osv.dev/vulnerability/GHSA-test".into(),
         modified: "2026-10-01T00:00:00Z".into(),
         aliases: vec![],
         summary: None,

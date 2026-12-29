@@ -344,10 +344,15 @@ impl Engine {
                 else {
                     continue;
                 };
-                proposal.fixes = patchula_lookup::fixes(&dep.dependency, query, found, target);
-                if !proposal.fixes.is_empty() {
+                let fixes = patchula_lookup::fixes(&dep.dependency, query, found, target);
+                // Those an image's SBOMs verified stay beside them.
+                proposal
+                    .fixes
+                    .retain(|id| image_advisories.iter().any(|a| a.id == *id));
+                if !fixes.is_empty() {
                     security_label(&mut proposal.policy, label);
                 }
+                proposal.fixes.extend(fixes);
             }
         }
         proposals.sort();

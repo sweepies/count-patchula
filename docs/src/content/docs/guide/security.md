@@ -1,6 +1,6 @@
 ---
 title: "Security advisories"
-description: "How the Count checks dependencies against OSV.dev, marks security updates, and checks container image rebuilds for fixed OS packages."
+description: "How the Count checks dependencies against OSV.dev and container images against their source repositories' advisories, and marks security updates."
 ---
 The Count compares installed versions with advisories from
 [OSV.dev](https://osv.dev). A proposed update that fixes a known
@@ -25,8 +25,9 @@ The lower bound of a range can differ from the installed version.
 Without a lockfile, a range alone gives no advisory result. Floating action
 tags like `@v4`, other mise tools and Terraform providers are outside these
 checks.
-The Count checks [container images](#container-image-rebuilds) separately
-using the OS packages listed in their SBOMs.
+The Count checks container images separately: against the advisories their
+[source repository](#container-image-releases) publishes, and through the OS
+packages listed in their [SBOMs](#container-image-rebuilds).
 
 OSV receives package names and versions in batches. Listings stay fresh for
 `http.advisoryFreshnessSecs` (one hour by default). Set it to `0` to query
@@ -124,6 +125,28 @@ which updates are proposed or labeled `security`.
 The terminal lists each advisory once per package and version, with the
 manifests that declare that version (named up to two, counted past that), so
 a crate two workspace members depend on is one line, not two.
+
+## Container image releases
+
+A project that ships only a container image often publishes its advisories on
+its own GitHub repository and nowhere else, so OSV.dev never lists them. When
+an image has a newer tag, the Count reads which repository it is built from
+(its `org.opencontainers.image.source` label, or the project behind a Docker
+Official Image) and checks the tag in use against that repository's published
+advisories. A newer tag that fixes one is a security update like any other.
+
+Maintainers write the affected and fixed versions by hand, about the project
+rather than the image. An advisory counts only when:
+
+- both are plain version comparisons, such as `<= 3.4.0` fixed in `3.5.0`;
+- a fixed version is also a tag of the image. Two images released together
+  from one repository can both match an advisory about one of them;
+- the tag in use names one release. `3` doesn't when the image also has
+  `3.4.0`, since it moves between releases.
+
+Helm charts and other OCI artifacts are not checked this way. Answers stay
+fresh for `http.advisoryFreshnessSecs`, as OSV's do. A repository the Count
+can't see has no advisories, and any other failure is a warning on the image.
 
 ## Container image rebuilds
 
@@ -256,7 +279,7 @@ permitted release already fixes everything, nothing extra is proposed.
 
 ```pkl
 security {
-  advisories = true    // check dependencies against OSV.dev
+  advisories = true    // check for known vulnerabilities
   label = "security"   // added to PRs that fix an advisory; "" adds none
   apply {              // overrides for updates that fix an advisory
     waitHours = 0

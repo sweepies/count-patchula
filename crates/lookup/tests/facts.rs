@@ -180,6 +180,7 @@ fn now() -> chrono::DateTime<chrono::Utc> {
 fn advisory(fixed: &str) -> Advisory {
     Advisory {
         id: "GHSA-0000-0000".into(),
+        url: "https://osv.dev/vulnerability/GHSA-test".into(),
         modified: "2026-01-01T00:00:00Z".into(),
         aliases: Vec::new(),
         summary: None,

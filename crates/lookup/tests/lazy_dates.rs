@@ -278,6 +278,7 @@ fn advisory(dep: &Dependency, introduced: &str, fixed: &[&str]) -> Advisories {
         .map(|(n, fixed)| {
             Arc::new(Advisory {
                 id: format!("GO-2026-{n}"),
+                url: "https://osv.dev/vulnerability/GHSA-test".into(),
                 modified: "2026-01-01T00:00:00Z".into(),
                 aliases: Vec::new(),
                 summary: None,
@@ -505,6 +506,7 @@ fn a_transitive_fix_target_is_dated_first() {
     let query = advisory_query(&dep).unwrap();
     let found = vec![Arc::new(Advisory {
         id: "GHSA-test".into(),
+        url: "https://osv.dev/vulnerability/GHSA-test".into(),
         modified: "2026-01-01T00:00:00Z".into(),
         aliases: Vec::new(),
         summary: None,

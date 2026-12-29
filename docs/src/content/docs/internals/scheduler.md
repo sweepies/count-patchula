@@ -25,6 +25,7 @@ listing's freshness window, and write no watch rows.
 | Catalog with a release-age wait | yes | `reuse_hours(wait)`: `clamp(waitHours - 1, 1, 24)` hours |
 | Catalog with no wait | yes | one poll interval, `server.pollSecs` (an hour by default) |
 | OSV query (direct, lockfile and SBOM packages) | yes | `http.advisoryFreshnessSecs` |
+| Advisories an image's source repository publishes | yes, while the image has a newer tag | `http.advisoryFreshnessSecs` |
 | mise listings and flake inputs | no | — |
 | Git refs, mutable tags, image tags | no: read again by every run and quiet check | — |
 
@@ -40,7 +41,8 @@ mise listings and flake inputs run tools under a repository's token; they
 stay unwatched (a bound of 0), as do digests, which every run and every quiet check reads live.
 An unwatched input is read by runs as it was before the poller: its row is
 never polled, and a run never serves it from the store. An OSV query is
-unwatched too when `advisoryFreshnessSecs` is 0.
+unwatched too when `advisoryFreshnessSecs` is 0, as are a source
+repository's advisories.
 
 ## Polling
 
@@ -57,6 +59,10 @@ scope, and re-reads each group:
   way. A row with no stored view to describe is left to the runs.
 - **OSV queries** go out together per group (250 queries a
   `querybatch`), through `advisory_listing`, and store `osv-listing` rows.
+- **Source repositories' advisories** are read one repository at a time from
+  GitHub, by the installation's own engine: their rows are always scoped. The
+  row hashes every published advisory's ID and modification time, so a new or
+  edited one sweeps the repositories that use the image.
 
 Both read through the HTTP cache revalidating, as a manual retry does: the
 poller is what keeps rows fresh now, so a freshness floor never answers it,

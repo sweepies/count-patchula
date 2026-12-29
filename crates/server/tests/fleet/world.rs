@@ -285,12 +285,19 @@ pub fn script(hosts: &Hosts, world: &Arc<Mutex<World>>) {
                 .iter()
                 .find(|v| v.version == reference || v.digest == reference);
             if let Some(v) = found {
+                // Every image shares one config, which names no source
+                // repository.
+                let manifest =
+                    json!({"config":{"digest":format!("sha256:{}", digest("config", 64))}});
                 return respond(
                     200,
                     &[("docker-content-digest", v.digest.clone())],
-                    Vec::new(),
+                    serde_json::to_vec(&manifest).unwrap(),
                 );
             }
+        }
+        if rest.contains("/blobs/") {
+            return respond(200, &[], b"{\"config\":{}}".to_vec());
         }
         respond(404, &[], Vec::new())
     });

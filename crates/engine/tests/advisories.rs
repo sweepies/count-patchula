@@ -1116,3 +1116,229 @@ async fn a_failed_manifest_read_is_a_lookup_failure() {
         "{messages:?}"
     );
 }
+
+/// Everything [`source_repository`] serves for one pinned `1.0.0` image with
+/// a `1.1.0` tag, whose config names `github.com/spec/source`.
+fn labelled_image(extra: Vec<Interaction>) -> Vec<Interaction> {
+    const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+    let (old, new, blob) = (digest('a'), digest('b'), digest('c'));
+    let dockerfile = format!("FROM registry.example/spec/app:1.0.0@{old}\n");
+    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"dockerfile\" }\nsecurity { images = false }\n";
+    let mut interactions = vec![
+        exchange(
+            "POST",
+            "https://api.github.com/graphql",
+            &[GITHUB[0], GITHUB[1], ("content-type", "application/json")],
+            Body::Json(
+                json!({"query":patchula_engine::REPOSITORY_HEAD_QUERY,"variables":{"owner":"demo","name":"app"}}),
+            ),
+            200,
+            json!({"data":{"repository":{"isPrivate":false,"defaultBranchRef":{"name":"main","target":{"__typename":"Commit","oid":"head","tree":{"oid":"tree"}}}}}}),
+            None,
+        ),
+        github(
+            "repos/demo/app/git/trees/tree?recursive=1",
+            json!({"truncated":false,"tree":[
+                {"path":"patchula.pkl","type":"blob","mode":"100644","sha":"config"},
+                {"path":"Dockerfile","type":"blob","mode":"100644","sha":"dockerfile"}
+            ]}),
+            200,
+            "tree",
+            false,
+        ),
+    ];
+    for (sha, text) in [("config", config), ("dockerfile", dockerfile.as_str())] {
+        interactions.push(github(
+            &format!("repos/demo/app/git/blobs/{sha}"),
+            json!({"encoding":"base64","content":STANDARD.encode(text)}),
+            200,
+            sha,
+            false,
+        ));
+    }
+    interactions.push(exchange(
+        "GET",
+        "https://registry.example/v2/spec/app/tags/list?n=1000",
+        &[("accept", "application/json")],
+        Body::Text(String::new()),
+        200,
+        json!({"tags":["1.0.0","1.1.0"]}),
+        None,
+    ));
+    for (tag, digest) in [("1.0.0", &old), ("1.1.0", &new)] {
+        let mut head = exchange(
+            "HEAD",
+            &format!("https://registry.example/v2/spec/app/manifests/{tag}"),
+            &[("accept", MANIFESTS)],
+            Body::Text(String::new()),
+            200,
+            Value::Null,
+            None,
+        );
+        head.response.body = Body::Text(String::new());
+        head.response
+            .headers
+            .insert("docker-content-digest".into(), vec![digest.clone()]);
+        interactions.push(head);
+    }
+    interactions.push(raw(
+        &format!("https://registry.example/v2/spec/app/manifests/{old}"),
+        MANIFESTS,
+        Body::Json(json!({"config":{"digest":blob}})),
+    ));
+    interactions.push(raw(
+        &format!("https://registry.example/v2/spec/app/blobs/{blob}"),
+        "application/json",
+        Body::Json(json!({"config":{"Labels":{
+            "org.opencontainers.image.source":"https://github.com/spec/source"
+        }}})),
+    ));
+    interactions.extend(extra);
+    interactions
+}
+fn digest(hex: char) -> String {
+    format!("sha256:{}", hex.to_string().repeat(64))
+}
+fn published(status: u16, advisories: Value) -> Interaction {
+    exchange(
+        "GET",
+        "https://api.github.com/repos/spec/source/security-advisories?per_page=100&state=published",
+        GITHUB,
+        Body::Text(String::new()),
+        status,
+        advisories,
+        None,
+    )
+}
+fn repository_advisory(id: &str, affected: &str, patched: &str) -> Value {
+    json!({"ghsa_id":id,"cve_id":null,"updated_at":"2026-10-01T00:00:00Z",
+        "summary":"A flaw in the app","severity":"medium",
+        "vulnerabilities":[{"package":{"ecosystem":"other","name":""},
+            "vulnerable_version_range":affected,"patched_versions":patched}]})
+}
+/// Looks `demo/app` up over `interactions`, returning its report and the
+/// engine that read it.
+async fn source_repository(
+    dir: &tempfile::TempDir,
+    interactions: Vec<Interaction>,
+) -> (patchula_report::Repository, Engine, Arc<Replay>) {
+    let path = dir.path().join("spec.json");
+    let cassette = Cassette {
+        schema_version: 1,
+        provenance: "Simulated from the GitHub and OCI distribution API documentation".into(),
+        interactions,
+    };
+    patchula_testkit::save(&path, &cassette, &Default::default()).unwrap();
+    let replay = Arc::new(Replay::open(&path, Default::default()).unwrap());
+    let cache = Cache::open(dir.path().join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let engine = Engine::with_transport("offline", cache, 4, replay.clone())
+        .unwrap()
+        .with_versions_host(false)
+        .with_advisories();
+    let mut report = engine
+        .lookup_at(
+            Options {
+                repositories: vec!["demo/app".into()],
+                ..Options::default()
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    (report.repositories.remove(0), engine, replay)
+}
+
+/// An advisory only the image's source repository publishes marks the tag
+/// that fixes it. One whose fix the image never shipped, and one whose
+/// versions can't be read, mark nothing. The poller reads the same listing.
+#[tokio::test]
+async fn a_source_repositorys_own_advisory_marks_the_image_update_that_fixes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut advisories = vec![
+        repository_advisory("GHSA-aaaa-aaaa-aaaa", "<= 1.0.0", "1.1.0"),
+        repository_advisory("GHSA-bbbb-bbbb-bbbb", "< 7.2.0", "7.2.0"),
+        repository_advisory("GHSA-cccc-cccc-cccc", "all versions", "1.1.0"),
+    ];
+    let first = published(200, json!(advisories));
+    let unchanged = published(200, json!(advisories));
+    advisories.push(repository_advisory(
+        "GHSA-dddd-dddd-dddd",
+        "< 1.1.0",
+        "1.1.0",
+    ));
+    let changed = published(200, json!(advisories));
+    let (repo, engine, replay) =
+        source_repository(&dir, labelled_image(vec![first, unchanged, changed])).await;
+    assert!(repo.warnings.is_empty(), "{:?}", repo.warnings);
+    let dep = &repo.package_files[0].dependencies[0];
+    let update = dep
+        .updates
+        .iter()
+        .find(|u| u.new_version.as_deref() == Some("1.1.0"))
+        .unwrap_or_else(|| panic!("no update: {dep:?}"));
+    assert_eq!(update.fixes, ["GHSA-aaaa-aaaa-aaaa"]);
+    let policy = update.policy.as_ref().unwrap();
+    assert!(policy.labels.contains(&"security".to_owned()));
+    assert_eq!(policy.wait_hours, 0);
+    let known = &dep.metadata.as_ref().unwrap().advisories;
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].fixed_in.as_deref(), Some("1.1.0"));
+    assert_eq!(known[0].severity, Some(patchula_words::Severity::Moderate));
+    assert_eq!(
+        known[0].url,
+        "https://github.com/spec/source/security/advisories/GHSA-aaaa-aaaa-aaaa"
+    );
+
+    let keys = [r#"["GitHub repository","spec/source",""]"#.to_owned()];
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        match engine
+            .poll_advisories(&keys, false)
+            .await
+            .unwrap()
+            .remove(0)
+        {
+            patchula_cache::watch::Poll::Observed { content } => seen.push(content),
+            _ => panic!("the listing was not read"),
+        }
+    }
+    let listing = |ids: &[&str]| {
+        let rows: Vec<(String, String)> = ids
+            .iter()
+            .map(|id| ((*id).to_owned(), "2026-10-01T00:00:00Z".to_owned()))
+            .collect();
+        patchula_manager::hash_json(&Some(rows)).unwrap()
+    };
+    let ids = [
+        "GHSA-aaaa-aaaa-aaaa",
+        "GHSA-bbbb-bbbb-bbbb",
+        "GHSA-cccc-cccc-cccc",
+        "GHSA-dddd-dddd-dddd",
+    ];
+    assert_eq!(seen, [listing(&ids[..3]), listing(&ids)]);
+    replay.assert_finished().unwrap();
+}
+
+/// A repository this run can't see publishes nothing; any other failure is
+/// a warning on the image, and the update is proposed all the same.
+#[tokio::test]
+async fn unreadable_repository_advisories_are_a_warning_unless_not_found() {
+    for (status, warnings) in [(404, 0), (403, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _, replay) = source_repository(
+            &dir,
+            labelled_image(vec![published(status, json!({"message":"no"}))]),
+        )
+        .await;
+        assert_eq!(repo.status, patchula_report::Status::Complete);
+        assert_eq!(repo.warnings.len(), warnings, "{:?}", repo.warnings);
+        let updates = &repo.package_files[0].dependencies[0].updates;
+        let update = updates
+            .iter()
+            .find(|u| u.new_version.as_deref() == Some("1.1.0"));
+        assert!(update.unwrap().fixes.is_empty());
+        replay.assert_finished().unwrap();
+    }
+}

@@ -256,7 +256,7 @@ fn records<'a>(
             aliases: advisory.aliases.clone(),
             severity: advisory.severity,
             summary: advisory.summary.clone(),
-            url: crate::advisories::osv_url(&advisory.id),
+            url: advisory.url.clone(),
             fixed_in: None,
         })
         .collect();
@@ -293,6 +293,7 @@ mod tests {
     fn advisory(id: &str) -> Arc<Advisory> {
         Arc::new(Advisory {
             id: id.into(),
+            url: format!("https://osv.dev/vulnerability/{id}"),
             modified: String::new(),
             aliases: Vec::new(),
             summary: None,

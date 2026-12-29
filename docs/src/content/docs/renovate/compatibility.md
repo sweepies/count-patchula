@@ -181,6 +181,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `currentDigest` capture | [`digest` capture](/guide/extractors/#digests): an image's content digest, or the commit of a GitHub or forge tag |
 | `vulnerabilityAlerts`, `osvVulnerabilityAlerts` | OSV.dev [advisories](/guide/security/), on by default |
 | `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
+| none, for images themselves | [source repository advisories](/guide/security/#container-image-releases): the tag in use is checked against what the image's GitHub repository publishes |
 | none, for OS packages in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |
 | JSONata managers, custom datasources | none |
 | `hostRules`, private registries | operator [`registries`](/guide/private-registries/) with basic or bearer credentials, and [`mirrorOf`](/guide/private-registries/#mirrors) for proxies of public package registries (not container registries), for lookups from Helm, OCI and Docker registries, Maven, GitLab, Gitea or Forgejo, npm and Python package registries, and Cargo sparse registries; not in repository configs; with `tools = true`, lockfile tools get them too, in the form each reads |

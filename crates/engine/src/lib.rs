@@ -15,6 +15,7 @@ mod release_age;
 mod repo_config;
 mod report;
 pub mod repository;
+mod repository_advisories;
 pub mod settings;
 #[cfg(test)]
 mod state_parity;
@@ -438,6 +439,9 @@ struct Lookups {
     /// repository: the SBOM listings of both sides of its replacements, on
     /// its own platforms.
     image_queries: BTreeMap<String, BTreeSet<patchula_datasource::AdvisoryQuery>>,
+    /// The advisories each repository's images' source repositories publish,
+    /// by repository: always scoped, as every GitHub read is.
+    repository_queries: BTreeMap<String, BTreeSet<patchula_datasource::AdvisoryQuery>>,
     /// What `image_listing` holds is public, as `advisories_public` is.
     image_listing_public: bool,
     image_digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,

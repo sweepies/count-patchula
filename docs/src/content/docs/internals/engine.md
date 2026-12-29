@@ -96,6 +96,13 @@ registry requests.
    Go module settled before its advisories arrived are settled again when it
    turns out to be vulnerable.
 
+   Before those live reads, images whose catalog holds a newer tag are
+   checked against the
+   [advisories their source repositories publish](/guide/security/#container-image-releases),
+   and an affected one counts as vulnerable too. This needs the catalogs, so
+   it can't run beside them; the image configs it reads are kept by digest,
+   and the advisories for the freshness window.
+
 On the server, [confirmed catalog views](/internals/scheduler/#runs-read-the-store)
 can supply versions when the access scope, freshness bound and coverage
 agree. Before publishing a version selected from a stored view, the writer

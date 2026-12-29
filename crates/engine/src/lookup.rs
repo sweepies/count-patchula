@@ -75,7 +75,7 @@ fn shared(catalogs: Catalogs) -> impl Iterator<Item = (LookupKey, SharedCatalog)
 
 /// Independent ref or image digest reads run this many at once; the per-host
 /// governors do the real limiting.
-const DIGEST_FAN_OUT: usize = 100;
+pub(super) const DIGEST_FAN_OUT: usize = 100;
 /// SBOM reads are heavier than a digest's; fewer run at once.
 const SBOM_FAN_OUT: usize = 16;
 
@@ -1184,6 +1184,8 @@ impl Engine {
                 });
             }
         }
+        // Boxed: its future is large.
+        Box::pin(self.read_repository_advisories(work, lookups, sent)).await;
         // A vulnerable dependency's fix may be newer than a catalog reused
         // under its release-age wait, so those catalogs are read again. So is a
         // forge action's: its tags may have moved, and their commits are its pins.
@@ -2151,7 +2153,7 @@ impl Engine {
     /// `read` for each key, the flagged ones through `fresh`, `fan_out` at a
     /// time. `read` names the package its key's credentialed read marks in
     /// `sent`; `counted` advances the current progress stage per key.
-    async fn read_each<'a, K, R, Fut>(
+    pub(super) async fn read_each<'a, K, R, Fut>(
         &'a self,
         keys: BTreeMap<K, bool>,
         fresh: &'a Sources,

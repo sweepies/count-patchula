@@ -300,7 +300,7 @@ See [reference data](/guide/configuration/#reference-data).
 ### Advisories from OSV.dev {#advisories}
 
 - **Renovate:** `vulnerabilityAlerts` reads the repository's Dependabot alerts and opens separate alert PRs
-- **The Count:** OSV.dev only, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
+- **The Count:** OSV.dev, and for container images the advisories their source repository publishes, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
 - **Why:** Works without Dependabot or the App's `vulnerability_alerts` permission, and fits one batched query per run
 
 See [security advisories](/guide/security/).

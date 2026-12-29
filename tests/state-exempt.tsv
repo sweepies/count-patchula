@@ -26,6 +26,7 @@ quiet-run	the run's head, report hash, next-due instant, input fingerprint and o
 receipts-prefix	names the prefix the receipts were saved under — a fact
 receipts-prefix-verified	that a walk of every branch found nothing of the Count's outside the prefix — a fact about GitHub, not derived bytes
 release-dates	a registry's answer about one immutable release (its date, or that it cannot be served) — a fact
+repository-advisories	refetched within the advisory freshness window (`http.advisoryFreshnessSecs`), as osv-listing is; it holds GitHub's text, which each lookup reads for itself
 scanned-before	a mark that a repository was scanned; a wrong one costs one tree read
 verified-write-receipts	receipts of what a write proved, not derived bytes
 webhook-delivery-cursor	how far the last redelivery pass read GitHub's delivery listing — a fact; a stale one only rereads deliveries

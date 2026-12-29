@@ -40,10 +40,13 @@ pub struct AdvisoryQuery {
     pub version: String,
 }
 
-/// The parts of an OSV record the Count uses.
+/// The parts of an advisory the Count uses: an OSV record, or one a
+/// repository publishes itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Advisory {
     pub id: String,
+    /// The page that describes it.
+    pub url: String,
     pub modified: String,
     pub aliases: Vec<String>,
     pub summary: Option<String>,
@@ -175,6 +178,7 @@ impl From<Record> for Advisory {
             _ => None,
         };
         Self {
+            url: format!("https://osv.dev/vulnerability/{}", record.id),
             id: record.id,
             modified: record.modified,
             aliases: record.aliases,

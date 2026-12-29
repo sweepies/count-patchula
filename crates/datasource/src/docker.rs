@@ -951,8 +951,11 @@ impl Client {
         Ok(image.chart.then(|| image.chart_notes()))
     }
 
+    /// The config of the image at `version`, a tag or a digest.
     async fn image_config(&self, host: &str, path: &str, version: &str) -> Result<ImageConfig> {
-        validate_tag(version)?;
+        if validate_digest(version).is_err() {
+            validate_tag(version)?;
+        }
         // OCI tags cannot hold `+`: `helm push` writes build metadata as `_`,
         // which a catalog of OCI versions reads back as `+`.
         let mut reference = oci_tag(version);
