@@ -625,6 +625,8 @@ pub struct UpdatePolicy {
     pub commit_prefix: String,
     pub release_notes: bool,
     pub body_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_pr_limits: bool,
 }
 pub use patchula_words::Window;
 
@@ -1101,4 +1103,5 @@ ordered_by!(UpdatePolicy, |p| (
     ),
     (p.wait_hours, &p.windows, p.merge, &p.labels),
     (&p.commit_prefix, p.release_notes, &p.body_notes),
+    p.skip_pr_limits,
 ));

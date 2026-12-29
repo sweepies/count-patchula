@@ -44,6 +44,7 @@ pub struct Policy {
     pub permitted: Option<Filter>,
     pub wait_hours: u32,
     pub windows: Vec<Window>,
+    pub skip_pr_limits: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -62,6 +63,7 @@ pub struct Overrides {
     pub permitted: Option<Filter>,
     pub wait_hours: Option<u32>,
     pub windows: Option<Vec<Window>>,
+    pub skip_pr_limits: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -191,6 +191,7 @@ fn plan(
         labels: Vec::new(),
         release_notes: true,
         body_notes: Vec::new(),
+        skip_pr_limits: false,
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),

@@ -734,6 +734,9 @@ pub struct Change {
     pub labels: Vec<String>,
     pub release_notes: bool,
     pub body_notes: Vec<String>,
+    /// Whether its rules let it skip `prs.concurrent` and `prs.perHour`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_pr_limits: bool,
     /// Advisories affecting the current version that this change leaves behind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<patchula_report::Advisory>,
@@ -1483,6 +1486,7 @@ fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
                     || config.defaults.body_notes.clone(),
                     |p| p.body_notes.clone(),
                 ),
+                skip_pr_limits: p.map_or(config.defaults.skip_pr_limits, |p| p.skip_pr_limits),
                 advisories: item
                     .advisories
                     .iter()
@@ -2186,6 +2190,7 @@ mod frozen_bytes {
             labels: Vec::new(),
             release_notes: true,
             body_notes: Vec::new(),
+            skip_pr_limits: false,
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),
