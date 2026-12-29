@@ -30,7 +30,8 @@ class Http {
   /// Minimum freshness seconds for Go proxy lists and latest; 0 uses upstream
   /// policy.
   goFreshnessSecs: Int = 3600
-  /// Freshness seconds for OSV advisory listings; 0 asks OSV on every run.
+  /// Seconds to reuse OSV listings and image publishers' GitHub advisories.
+  /// Set to 0 to query each source on every run that needs it.
   advisoryFreshnessSecs: Int = 3600
 }
 

@@ -46,10 +46,11 @@ lists, OCI tag pages and OCI referrers lists get a one-hour local freshness
 floor, even when they carry an ETag or Last-Modified
 (`http.goFreshnessSecs` and `http.registryFreshnessSecs` in the
 [settings](/reference/settings/); `0` restores upstream behavior), because those endpoints would otherwise be read on every run.
-OSV advisory listings get the same: `http.advisoryFreshnessSecs` (one hour by
-default) keeps a version's listed advisories local, so only stale or missing
-queries are posted. A new advisory for a version already in use can go unseen
-until the listing expires; `0` asks OSV on every run.
+
+`http.advisoryFreshnessSecs` controls how long the Count reuses OSV listings
+and the [image publishers' GitHub advisories](/guide/security/#container-image-releases).
+The default is one hour. A new advisory can go unseen until the listing
+expires. Set the value to `0` to query each source on every run that needs it.
 
 GitHub histories are read in pieces:
 

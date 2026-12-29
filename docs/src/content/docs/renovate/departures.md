@@ -297,11 +297,11 @@ See [GitHub Actions](/ecosystems/github-actions/).
 
 See [reference data](/guide/configuration/#reference-data).
 
-### Advisories from OSV.dev {#advisories}
+### Security advisories {#advisories}
 
 - **Renovate:** `vulnerabilityAlerts` reads the repository's Dependabot alerts and opens separate alert PRs
-- **The Count:** OSV.dev, and for container images the advisories their source repository publishes, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
-- **Why:** Works without Dependabot or the App's `vulnerability_alerts` permission, and fits one batched query per run
+- **The Count:** Checks OSV.dev and image publishers' GitHub advisories by default. He lists fixes on the update PR and labels updates that get [security priority](/guide/security/#which-fixes-get-priority).
+- **Why:** Works without Dependabot or the App's `vulnerability_alerts` permission and keeps fixes for the same update together
 
 See [security advisories](/guide/security/).
 
@@ -309,7 +309,7 @@ See [security advisories](/guide/security/).
 
 - **Renovate:** Vulnerability alerts cover package ecosystems, not the OS packages inside an image
 - **The Count:** Compares OS packages and application libraries in a pinned image's old and new SBOMs through OSV.dev and gives high and critical package fixes security priority
-- **Why:** Rebuilds of a pinned tag are mostly OS security fixes, which otherwise look like any other digest change
+- **Why:** A publisher can patch an OS package or library without changing the image tag
 
 See [container image rebuilds](/guide/security/#container-image-rebuilds).
 

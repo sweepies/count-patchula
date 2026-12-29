@@ -74,8 +74,9 @@ has the details):
 - Empty `group` means separate PRs.
 - Zero is never "unlimited"; use `null`.
 - `concurrent` is 10 by default, so the first run on a neglected repository
-  opens ten ordinary PRs and lists the rest on the dashboard. Security fixes are
-  not held back by the limit, so a first run can open more than ten.
+  opens ten ordinary PRs and lists the rest on the dashboard. Updates with
+  [security priority](/guide/security/#which-fixes-get-priority) bypass this
+  limit, so a first run can open more than ten.
 
 ## A worked example
 
@@ -138,8 +139,8 @@ Presets, onboarding, config migration, `postUpgradeTasks`, replacement PRs and
 platforms other than GitHub have no equivalent. Of `hostRules`, only the
 credentials for supported lookups carry over, as operator
 [`registries`](/guide/private-registries/) in the settings file rather
-than the repository config. `vulnerabilityAlerts` reads Dependabot alerts; the Count checks
-[OSV.dev advisories](/guide/security/) instead, on by default. The
-[compatibility matrix](/renovate/compatibility/) lists everything. A `# renovate:` comment used
-by a regex manager can stay in your files: it is only text, and your Pkl
-extractor can match it.
+than the repository config. Renovate's `vulnerabilityAlerts` reads Dependabot
+alerts. The Count checks [OSV.dev and image publishers' GitHub advisories](/guide/security/)
+by default. The [compatibility matrix](/renovate/compatibility/) lists
+everything. A `# renovate:` comment used by a regex manager can stay in your
+files. Your Pkl extractor can match it.

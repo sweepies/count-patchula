@@ -19,7 +19,7 @@ For details, see the [compatibility matrix](/renovate/compatibility/),
 | Managers | 30 ([overview](/ecosystems/overview/)) | Over a hundred |
 | Configuration | Pkl with a typed schema; unknown fields are errors | JSON or JSON5 with presets |
 | Defaults | Explicit in the schema | Mostly from presets like `config:recommended` |
-| Advisories | [OSV.dev](/guide/security/), on by default | Dependabot alerts via `vulnerabilityAlerts` |
+| Advisories | [OSV.dev and image publishers' GitHub advisories](/guide/security/), on by default | Dependabot alerts via `vulnerabilityAlerts` |
 | Release-age wait | 24 hours by default | `minimumReleaseAge` (off by default) |
 | Webhook server | Included in the MIT binary | Free, closed source |
 | Reporting API and scaling | [Included](/server/api/) | Paid Enterprise Edition |
@@ -38,10 +38,11 @@ For details, see the [compatibility matrix](/renovate/compatibility/),
 - **Typed configuration.** `patchula.pkl` validates against a published schema
   on load, reports errors with file and line, and keeps every default visible
   instead of buried in a preset.
-- **Built-in advisory checks.** Dependencies with exact versions on supported
-  public registries are checked against OSV.dev. Security fixes bypass
-  release-age waits, schedule windows and PR limits, and container images are
-  checked for OS package fixes via their SBOMs.
+- **Built-in advisory checks.** The Count checks exact versions on supported
+  public registries against OSV.dev. He also checks image releases against
+  the publisher's advisories and compares the OS packages and libraries in
+  pinned images' SBOMs. [Security priority](/guide/security/#which-fixes-get-priority)
+  lets qualifying fixes bypass ordinary waits, schedules and PR limits.
 - **Local updates from the terminal.** `patchula lookup`, `patchula apply` and
   the [TUI](/guide/tui/) work against any local checkout with no server or
   platform required.

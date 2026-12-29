@@ -177,8 +177,9 @@ The engine withholds the fingerprint for failed reads, zero-bound inputs
 other than digests, live second-pass catalogs, unresolved catalog changes
 and image evidence that can change under the same digest. A report with
 advisories, fixes, a committed cooldown or a registry quota fallback also
-requires reevaluation. Zero-bound examples include mise and flake lookups
-and OSV when `advisoryFreshnessSecs` is zero.
+requires reevaluation. Inputs with a zero bound include mise and flake
+lookups, plus OSV and GitHub advisory listings when `advisoryFreshnessSecs`
+is zero.
 
 A stored view can advance before its watch row settles. Until confirmation,
 the sweep can rely on the older content within the [polling bound](/internals/scheduler/#bounds).

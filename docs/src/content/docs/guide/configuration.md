@@ -80,8 +80,8 @@ A minimal config inherits the [schema defaults](/reference/configuration/).
 | Digests | Pin actions (`actionDigests`), images and OCI charts (`imageDigests`). |
 | [Release age](/guide/lookup-policy/) | Wait 24 hours for dated releases. |
 | [Branches](/guide/pull-requests/) | Use `patchula/` and rebase on conflicts. Updates usually get separate PRs. Pins and [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) can share branches. |
-| PR contents | Include release notes, label `dependencies` and prefix commits with `chore(deps):` or `fix(deps):` for security fixes. |
-| [Limits](/guide/pull-requests/#limits-and-holds) | Up to 10 ordinary PRs open at once, no hourly cap or schedule window. [Security fixes](/guide/security/#security-updates-go-first) bypass the caps but still follow `security.apply`. |
+| PR contents | Include release notes, label `dependencies` and prefix commits with `chore(deps):` or `fix(deps):` for updates with security priority. |
+| [Limits](/guide/pull-requests/#limits-and-holds) | Up to 10 ordinary PRs open at once, no hourly cap or schedule window. Updates with [security priority](/guide/security/#which-fixes-get-priority) bypass the caps but still follow `security.apply`. |
 | [Auto-merge](/guide/auto-merge/) | Only [reference data](#reference-data) such as CA root bundles, which also skips the age wait. |
 | [Dashboard](/guide/dashboard/) | Enabled. Set `prs { dashboard = false }` to turn it off. |
 

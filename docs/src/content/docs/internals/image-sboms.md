@@ -23,10 +23,11 @@ alongside catalog lookups, including any fallback platform needed to
 identify the application. The `image` phase reads new digests and any
 additional platforms those digests require. If a digest has none of the
 configured platforms, the Count reads the first platform listed in its
-index across all the dependency's digests. OSV
-receives no image digest and no SBOM. For the SBOMs of replacements only, one
-batched `querybatch` call carries each source package's ecosystem (such as
-`Debian:12`), name and version; full records are then read by advisory ID
+index across all the dependency's digests.
+
+For proposed replacements, OSV's `querybatch` requests carry each package's
+ecosystem (such as `Debian:12` or `Go`), name and version. OSV receives no
+image digest or SBOM. The Count then reads full records by advisory ID
 (see [Comparing](#comparing)).
 
 The current digest is read even without a replacement, so the dashboard can
@@ -199,8 +200,11 @@ it, because more can be attached to an existing digest.
 
 The image queries go to OSV in batches after the digest phase. The Count
 reads every potential fix in full to exclude withdrawn advisories and
-combine aliases. The first five introduced IDs get details, ranked by
-`images::most_severe`. The original per-package IDs remain in `image.fixed`.
+combine aliases. The batch response has no severity scores.
+For introduced advisories, `images::most_severe` selects up to five IDs
+for detailed reads, preferring IDs without `CVE-` and then higher numbers.
+This heuristic does not determine security priority. The original
+per-package IDs remain in `image.fixed`.
 
 The following measurements predate the library checks and full verification
 of fixes. They describe the original OS-only implementation.
@@ -256,11 +260,12 @@ so it costs the same with the check on or off.
   SBOM without OS packages (`busybox`), an image without an SBOM, and Count
   Patchula's own GHCR `actions/attest-sbom` OCI referrer Sigstore bundle
   (`fixtures/engine/sboms-registries.json`).
-- `crates/engine/tests/advisories.rs`: a rebuild whose image annotations claim
-  a security fix, with no OSV match, gets no fixes and no label, while its twin
-  with a match gets both under `security.apply`.
-- PR and dashboard wording in `crates/update/src/pull_requests.rs` and
-  `crates/update/tests/dashboard.rs`.
+- `crates/engine/tests/advisories.rs` checks publisher matches, platform
+  fallback, OSV verification and withdrawal of a critical record when
+  lower-rated fixes remain.
+- `crates/update/src/pr/view/tests.rs` checks PR limits for routine fixes.
+  `crates/update/src/dashboard/model.rs` checks that one pin produces one
+  coverage warning.
 
 Registry bodies are checked against their digests, so the recorder keeps a
 body whose SHA-256 is a digest it was asked for (even after a redirect) byte

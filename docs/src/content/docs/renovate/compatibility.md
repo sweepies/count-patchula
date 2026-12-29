@@ -179,7 +179,7 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 | `fetchChangeLogs` | `releaseNotes`; Helm charts also show their own `artifacthub.io/changes`, which Renovate does not read |
 | `customManagers` (regex) | `extractors` |
 | `currentDigest` capture | [`digest` capture](/guide/extractors/#digests): an image's content digest, or the commit of a GitHub or forge tag |
-| `vulnerabilityAlerts`, `osvVulnerabilityAlerts` | OSV.dev [advisories](/guide/security/), on by default |
+| `vulnerabilityAlerts`, `osvVulnerabilityAlerts` | [OSV.dev and image publishers' GitHub advisories](/guide/security/), on by default |
 | `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
 | none, for images themselves | [source repository advisories](/guide/security/#container-image-releases): the tag in use is checked against what the image's GitHub repository publishes |
 | none, for OS packages and libraries in images | [image rebuild advisories](/guide/security/#container-image-rebuilds): a new digest is compared with the old through their SBOMs and OSV.dev |

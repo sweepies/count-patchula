@@ -15,7 +15,7 @@ off, set `prs { dashboard = false }` to silence the warning.
 
 | If you want to… | Look for |
 |---|---|
-| Prioritize fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR or version that fixes each one |
+| Prioritize fixes | Vulnerabilities sorted by [severity](/guide/security/#severity), with affected files, advisory links and the PR, version or digest that fixes each one |
 | Check whether auto-merge is appropriate | [Tooling warnings](/guide/auto-merge/#tooling-warnings) and affected PRs |
 | Investigate missing image evidence | Collapsed [image coverage gaps](/guide/security/#container-image-rebuilds) and the reason a comparison failed |
 | Spot tools to replace | **Deprecated packages**: each dependency whose source marks the whole package deprecated, such as a [mise tool](/guide/mise/#mise-lookups) its registry renamed, with the file and the source's own message |
