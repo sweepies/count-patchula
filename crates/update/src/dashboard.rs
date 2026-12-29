@@ -1216,13 +1216,10 @@ fn fix_status(
         && matching
             .iter()
             .all(|plan| plan.held(&crate::plan::Hold::ClosedByOwner));
-    match (
-        number,
-        update.new_version.as_ref().or(update.new_value.as_ref()),
-    ) {
+    match (number, update.fix_target()) {
         (Some(number), _) => Fix::Pr(number),
-        (None, Some(version)) if closed => Fix::Closed(version.clone()),
-        (None, Some(version)) => Fix::Update(version.clone()),
+        (None, Some(target)) if closed => Fix::Closed(target),
+        (None, Some(target)) => Fix::Update(target),
         (None, None) => Fix::None,
     }
 }

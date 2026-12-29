@@ -529,6 +529,20 @@ pub struct Update {
 }
 
 impl Update {
+    /// Identify the proposed fix in a vulnerability listing. A rebuild
+    /// keeps the vulnerable tag, so only the new digest identifies it.
+    pub fn fix_target(&self) -> Option<String> {
+        if self.update_type == UpdateKind::Digest
+            && let Some(digest) = &self.new_digest
+        {
+            return Some(format!("{digest:.19}"));
+        }
+        self.new_version
+            .as_ref()
+            .or(self.new_value.as_ref())
+            .cloned()
+    }
+
     /// A routine rebuild can fix an advisory without receiving security
     /// priority. The comparison keeps raw OSV IDs after alias merging.
     pub fn fixes_advisory(&self, advisory: &Advisory) -> bool {

@@ -26,6 +26,31 @@ fn summary(text: &str) -> String {
 }
 
 #[test]
+fn a_routine_rebuild_fixes_only_the_confirmed_advisory_at_the_new_digest() {
+    let repo: Repository = serde_json::from_value(json!({
+        "repository":"demo/app", "status":"complete",
+        "packageFiles":[{"path":"Dockerfile","dependencies":[{
+            "manager":"dockerfile", "name":"base", "package":"base",
+            "current":{"value":"1","digest":format!("sha256:{}", "a".repeat(64))},
+            "metadata":{"source":"docker","kinds":[],"locations":[],"advisories":[
+                {"id":"GHSA-a","aliases":["GO-2026-0001"],"url":"https://example.com/a"},
+                {"id":"GHSA-b","url":"https://example.com/b"}
+            ]},
+            "updates":[{
+                "updateType":"digest","newValue":"1","newDigest":format!("sha256:{}", "b".repeat(64)),
+                "image":{"state":"checked","fixed":[
+                    {"id":"GO-2026-0001","package":"Go:example.org/lib","old":"1.0.0",
+                     "new":"1.0.1","platforms":["linux/amd64"]}
+                ]}
+            }]
+        }]}]
+    })).unwrap();
+    let found = vulnerabilities(&repo);
+    assert_eq!(found[0].fix.as_deref(), Some("sha256:bbbbbbbbbbbb"));
+    assert!(found[1].fix.is_none());
+}
+
+#[test]
 fn one_advisory_on_one_version_in_two_manifests_is_one_vulnerability() {
     let rsa = |version: &str| {
         let mut dep = dependency(

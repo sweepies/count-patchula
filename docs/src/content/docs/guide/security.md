@@ -108,6 +108,8 @@ advisory whose ranges the Count cannot evaluate is never claimed as fixed.
 - **Labels:** the `security` label joins the update's other labels.
 - **The dashboard** lists every known vulnerability first, with the update that
   fixes it or the release that would.
+- **The CLI and dashboard** identify a same-tag rebuild by its new digest
+  when listing the proposed fix.
 - **The report** lists the advisories affecting each dependency under
   `metadata.advisories`. Security updates list their fixes in `fixes`. All
   image package fixes appear in `image.fixed`, including routine ones. See the
