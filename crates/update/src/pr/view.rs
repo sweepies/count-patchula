@@ -183,8 +183,8 @@ fn counted<'a>(
 }
 
 /// Whether `plan` skips the `prs.concurrent` and `prs.perHour` limits: a
-/// dashboard tick to create or recreate it, or it is the batch PR or a
-/// security update. Security updates never queue behind ordinary ones. Nor
+/// dashboard tick to create or recreate it, or it is the batch PR, a
+/// security update, or one whose rules all set `skipPrLimits`. Security updates never queue behind ordinary ones. Nor
 /// does the batch PR: it replaces the open PRs it carries, which still
 /// count until it exists, so holding it would keep them open for good.
 pub(crate) fn bypasses(plan: &Plan, controls: &Controls) -> bool {
@@ -193,6 +193,11 @@ pub(crate) fn bypasses(plan: &Plan, controls: &Controls) -> bool {
         || controls.recreate.contains(&key)
         || plan.batch_items().is_some()
         || plan.changes().iter().any(|c| !c.advisories.is_empty())
+        || if let Some(upkeep) = plan.upkeep() {
+            upkeep.skip_pr_limits
+        } else {
+            !plan.changes().is_empty() && plan.changes().iter().all(|c| c.skip_pr_limits)
+        }
 }
 
 /// The lifecycle's admission decisions over the view: whether each planned

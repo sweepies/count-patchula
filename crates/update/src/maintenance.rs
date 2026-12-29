@@ -19,6 +19,8 @@ pub(crate) struct Upkeep {
     pub period: String,
     /// Whether the Count merges the PR once its checks pass.
     pub merge: bool,
+    /// Whether its PR skips `prs.concurrent` and `prs.perHour`.
+    pub skip_pr_limits: bool,
     pub labels: BTreeSet<String>,
     /// The base branch's blob at each path, once [`Plan::read_base`] gave
     /// them.
@@ -139,6 +141,7 @@ pub fn maintenance(
         Upkeep {
             period: period.date_naive().to_string(),
             merge: policies.iter().all(|policy| policy.merge),
+            skip_pr_limits: policies.iter().all(|policy| policy.skip_pr_limits),
             labels: policies
                 .iter()
                 .flat_map(|policy| policy.labels.iter().cloned())

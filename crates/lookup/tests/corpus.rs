@@ -530,6 +530,7 @@ fn corpus_proposals_match_their_snapshot() {
             group: None,
             labels: None,
             commit_prefix: None,
+            skip_pr_limits: None,
             release_notes: None,
             body_notes: None,
             permitted: None,

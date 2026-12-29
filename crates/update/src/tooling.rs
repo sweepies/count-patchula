@@ -759,6 +759,7 @@ mod tests {
             labels: Vec::new(),
             release_notes: false,
             body_notes: Vec::new(),
+            skip_pr_limits: false,
             advisories: advisory
                 .then(|| patchula_report::Advisory {
                     id: "GHSA-jf85-cpcp-j695".into(),
