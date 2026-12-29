@@ -28,7 +28,7 @@ forge-gitea-tags	8	crates/datasource/src/forge.rs,crates/datasource/src/catalog.
 oci-config-notes	17	crates/datasource/src/docker.rs,crates/datasource/src/images.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json,sha2
 oci-tags	16	crates/datasource/src/docker.rs,crates/http/src/derive.rs	serde,serde_json
 image-platform	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	serde,serde_json,sha2
-sbom-os	14	crates/datasource/src/images.rs,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2
+sbom-packages	1	crates/datasource/src/images.rs,crates/datasource/src/advisories.rs,crates/words/src/,crates/datasource/src/catalog.rs,crates/http/src/derive.rs	base64,serde,serde_json,sha2
 github-release-head	27	crates/datasource/src/github.rs,crates/http/src/derive.rs	serde,serde_json
 mise-versions	2	crates/datasource/src/mirror.rs,crates/datasource/src/upstream.rs,crates/http/src/derive.rs	serde,serde_json
 anonymous-registry-pull-token	16	crates/datasource/src/docker.rs	chrono,serde,serde_json

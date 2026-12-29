@@ -192,6 +192,7 @@ fn plan(
         release_notes: true,
         body_notes: Vec::new(),
         skip_pr_limits: false,
+        security: false,
         advisories: Vec::new(),
         image: None,
         via: Vec::new(),

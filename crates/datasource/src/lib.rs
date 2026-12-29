@@ -39,6 +39,10 @@ pub use pkl_metadata::PklMetadata;
 mod registries;
 pub mod upstream;
 pub use registries::HelmChart;
+mod repository_advisories;
+pub use repository_advisories::{
+    REPOSITORY_ECOSYSTEM, RepositoryAdvisories, RepositoryAdvisory, RepositoryVulnerability,
+};
 mod rubygems;
 mod rules;
 mod terraform;

@@ -192,7 +192,7 @@ pub(crate) fn bypasses(plan: &Plan, controls: &Controls) -> bool {
     controls.create.contains(&key)
         || controls.recreate.contains(&key)
         || plan.batch_items().is_some()
-        || plan.changes().iter().any(|c| !c.advisories.is_empty())
+        || plan.security()
         || if let Some(upkeep) = plan.upkeep() {
             upkeep.skip_pr_limits
         } else {

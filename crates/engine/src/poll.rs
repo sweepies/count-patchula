@@ -1,8 +1,9 @@
-//! The poller's reads: re-reading watched catalogs and OSV queries for the
-//! whole fleet, through the same catalog path and OSV batch a run uses, and
-//! writing the same `catalog` and `osv-listing` rows. The server decides
+//! The poller's reads: re-reading watched catalogs and advisory listings for
+//! the whole fleet, through the same catalog path, OSV batch and GitHub
+//! endpoint a run uses, and writing the same rows. The server decides
 //! which rows are due and which engine reads them (`crates/server`).
 use super::*;
+use futures_util::{StreamExt, stream};
 use patchula_cache::watch::Poll;
 use patchula_datasource::AdvisoryQuery;
 
@@ -100,9 +101,10 @@ impl Engine {
             .collect())
     }
 
-    /// Re-reads the OSV queries `keys` name (each a watch row's key JSON)
-    /// in one batch, public rows when `public`, else this engine's scoped
-    /// ones, storing the listings as a run would. A public poll that sent a
+    /// Re-reads the advisory queries `keys` name (each a watch row's key JSON)
+    /// as a run would, storing the listings: OSV's in one batch, public rows
+    /// when `public`, else this engine's scoped ones, and each GitHub
+    /// repository's own, which are always scoped. A public poll that sent a
     /// credential stores nothing public, and fails.
     pub async fn poll_advisories(&self, keys: &[String], public: bool) -> Result<Vec<Poll>> {
         let parsed: Vec<Option<AdvisoryQuery>> = keys
@@ -117,7 +119,11 @@ impl Engine {
                 })
             })
             .collect();
-        let queries: BTreeSet<AdvisoryQuery> = parsed.iter().flatten().cloned().collect();
+        let (repositories, queries): (BTreeSet<AdvisoryQuery>, BTreeSet<AdvisoryQuery>) = parsed
+            .iter()
+            .flatten()
+            .cloned()
+            .partition(|query| query.ecosystem == patchula_datasource::REPOSITORY_ECOSYSTEM);
         let scope = self.input_scope();
         let osv_public = |sent: &patchula_http::Sent| self.public_read(sent);
         let osv = patchula_datasource::OsvAccess {
@@ -125,6 +131,16 @@ impl Engine {
             scope: &scope,
         };
         let fresh = self.sources.revalidating();
+        let sources = &fresh;
+        let published: patchula_datasource::AdvisoryListing = stream::iter(repositories)
+            .map(|query| async move {
+                let read = sources.repository_advisories(&query.package).await;
+                read.ok().map(|read| (query, read.listing()))
+            })
+            .buffer_unordered(crate::lookup::DIGEST_FAN_OUT)
+            .filter_map(|read| async { read })
+            .collect()
+            .await;
         let (listing, mut sent) = Box::pin(patchula_http::tracked(
             fresh.advisory_listing(&queries, &osv),
         ))
@@ -136,13 +152,18 @@ impl Engine {
         };
         Ok(parsed
             .iter()
-            .map(|query| match (query, &listing) {
-                (None, _) => Poll::Deferred,
-                (Some(_), None) => Poll::Failed,
-                (Some(query), Some(listing)) => Poll::Observed {
-                    content: patchula_manager::hash_json(&listing.get(query))
-                        .expect("advisory IDs serialize"),
-                },
+            .map(|query| {
+                let Some(query) = query else {
+                    return Poll::Deferred;
+                };
+                let listed = if query.ecosystem == patchula_datasource::REPOSITORY_ECOSYSTEM {
+                    published.get(query).map(Some)
+                } else {
+                    listing.as_ref().map(|listing| listing.get(query))
+                };
+                listed.map_or(Poll::Failed, |listed| Poll::Observed {
+                    content: patchula_manager::hash_json(&listed).expect("advisory IDs serialize"),
+                })
             })
             .collect())
     }

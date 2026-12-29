@@ -307,7 +307,7 @@ fn plan_badges(plan: &Plan) -> String {
         .into_iter()
         .map(|kind| format!("<kbd>{}</kbd>", escape(kind)))
         .collect();
-    if plan.changes().iter().any(|c| !c.advisories.is_empty()) {
+    if plan.security() {
         badges.push("<kbd>security</kbd>".into());
     }
     badges.join("&nbsp;")
@@ -898,9 +898,9 @@ Section::ToolingSilenced => {
 Section::Images => {
             (
                 format!(
-                    "\n## {IMAGES}\n\n> [!WARNING]\n> **These pinned images give the Count no usable package list**, so he can't tell whether a new digest fixes vulnerabilities. He still proposes their updates.\n\n| Image | File | Reason |\n| --- | --- | --- |\n"
+                    "\n## {IMAGES}\n\n<details>\n<summary><strong>Image coverage gaps</strong> ({count})</summary>\n\n| Image | File | Reason |\n| --- | --- | --- |\n"
                 ),
-                "",
+                "\n</details>\n",
             )
         }
 Section::ImagesSilenced => {
@@ -1167,7 +1167,12 @@ fn fix_status(
     metadata: &patchula_report::DependencyMetadata,
     advisory: &patchula_report::Advisory,
 ) -> Fix {
-    let Some(update) = dep.updates.iter().find(|u| u.fixes.contains(&advisory.id)) else {
+    let fixes = dep
+        .updates
+        .iter()
+        .filter(|u| u.fixes_advisory(advisory))
+        .collect::<Vec<_>>();
+    let Some(update) = fixes.first() else {
         return advisory
             .fixed_in
             .clone()
@@ -1178,8 +1183,9 @@ fn fix_status(
         .filter(|plan| {
             plan.changes().iter().any(|c| {
                 c.touches(file, metadata.source, &dep.package, dep.registry.as_deref())
-                    && ((update.new_version.is_some() && c.version == update.new_version)
-                        || (update.new_value.is_some() && c.value == update.new_value))
+                    // A higher target on the same branch may supersede the
+                    // first fix, including when several releases qualify.
+                    && fixes.iter().any(|update| c.same_target(update))
             })
         })
         .collect();
@@ -1210,13 +1216,10 @@ fn fix_status(
         && matching
             .iter()
             .all(|plan| plan.held(&crate::plan::Hold::ClosedByOwner));
-    match (
-        number,
-        update.new_version.as_ref().or(update.new_value.as_ref()),
-    ) {
+    match (number, update.fix_target()) {
         (Some(number), _) => Fix::Pr(number),
-        (None, Some(version)) if closed => Fix::Closed(version.clone()),
-        (None, Some(version)) => Fix::Update(version.clone()),
+        (None, Some(target)) if closed => Fix::Closed(target),
+        (None, Some(target)) => Fix::Update(target),
         (None, None) => Fix::None,
     }
 }
@@ -1660,8 +1663,12 @@ mod tests {
         let dep: patchula_report::Dependency = serde_json::from_value(serde_json::json!({
             "manager": "npm", "name": "shared", "package": "shared",
             "current": {"value": "1.0.0", "version": "1.0.0", "digest": null},
-            "updates": [{"newValue": "1.2.0", "newVersion": "1.2.0", "newDigest": null,
-                "updateType": "minor", "fixes": ["GHSA-1"]}],
+            "updates": [
+                {"newValue": "1.0.1", "newVersion": "1.0.1",
+                    "updateType": "patch", "fixes": ["GHSA-1"]},
+                {"newValue": "1.2.0", "newVersion": "1.2.0",
+                    "updateType": "minor", "fixes": ["GHSA-1"]}
+            ],
         }))
         .unwrap();
         let metadata: patchula_report::DependencyMetadata =

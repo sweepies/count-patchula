@@ -41,6 +41,7 @@ fn advisory(
 ) -> Advisory {
     Advisory {
         id: "GHSA-test".into(),
+        url: "https://osv.dev/vulnerability/GHSA-test".into(),
         modified: "2026-10-01T00:00:00Z".into(),
         aliases: vec!["CVE-2026-0001".into()],
         summary: Some("Prototype pollution".into()),

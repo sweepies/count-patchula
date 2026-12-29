@@ -136,6 +136,7 @@ fn change(registry: Option<&str>) -> Change {
         release_notes: true,
         body_notes: vec![],
         skip_pr_limits: false,
+        security: false,
         advisories: vec![],
         image: None,
         via: Vec::new(),

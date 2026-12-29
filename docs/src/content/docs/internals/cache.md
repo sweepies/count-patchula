@@ -355,7 +355,9 @@ allow. The user-facing summary is in [sources](/guide/sources/#fetching-less).
   no such entry and its requests sent no credential; otherwise it is written
   scoped. A read predicted public that sent a credential is logged. The engine hands the datasource
   the rule and the scope digest as an `OsvAccess`, so a public advisory
-  input always stands for public rows.
+  input always stands for public rows. The same window keeps the advisories a
+  GitHub repository publishes on itself (`repository-advisories`), always
+  scoped to the credential that read them.
 
 Zero restores upstream freshness at once, also on an existing cache. Floors
 count from the original fetch time and are never extended by reads. `no-cache`
@@ -420,7 +422,7 @@ fresh in the cache. Each answer is cached under its own URL, so a mirror answer
 and a Docker Hub answer for the same digest are separate entries holding the
 same bytes. Both are digest-addressed, so both stay fresh for ten years. A
 mirror answer is used only when its bytes hash to the digest. For a blob, the
-derived body (`oci-config-notes`, `image-platform`, `sbom-os`) records the
+derived body (`oci-config-notes`, `image-platform`, `sbom-packages`) records the
 blob's SHA-256 for that check. Anything else (a 429, a 404, another error or
 other bytes) sends the read to Docker Hub. A mirror 404 is remembered for a
 day like any other digest 404. A 429 is not cached, so the next run asks the

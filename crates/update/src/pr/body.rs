@@ -24,16 +24,8 @@ const BODY_NOTES_OMITTED: &str =
     "\nSome body notes were omitted to keep the PR body within its size budget.\n";
 /// The security headline and its collapsed advisory table together.
 const ADVISORY_CAP: usize = 6_000;
-/// The whole image section: its headline, warnings and notes before the
-/// update table and its collapsed advisory table after it.
-const IMAGE_CAP: usize = 13_000;
-/// The image section's table of fixed advisories, within [`IMAGE_CAP`], so
-/// the lines after it keep room.
-const IMAGE_TABLE_CAP: usize = 8_000;
-/// The callout that opens the image section's warnings; reserved whole
-/// whenever there are warnings.
-const IMAGE_WARNING: &str =
-    "> [!WARNING]\n> **The Count can't tell whether this rebuild fixes any vulnerabilities.**\n";
+/// Byte budget for advisories introduced by the new image.
+const IMAGE_CAP: usize = 3_000;
 /// The deprecation callout: whole lines only, so a cut never leaves one
 /// half quoted.
 const DEPRECATED_CAP: usize = 3_000;
@@ -44,10 +36,7 @@ const DEPRECATED_OMITTED: &str =
 const BLOCK_BREAK: usize = 2;
 /// What closes a collapsed block.
 const CLOSE: &str = "\n</details>\n";
-/// The bytes of advisory links a line on what a rebuild fixes lists
-/// before it counts the rest.
-const FIXED_LINKS: usize = 3_000;
-/// The same for the advisories a rebuild brings in.
+/// Bytes of links to introduced advisories before counting the rest.
 const BROUGHT_LINKS: usize = 1_500;
 /// The room the intent and release notes leave the tail's fixed text: the
 /// footer, the content and ownership markers, the re-check box and a
@@ -173,7 +162,7 @@ fn rows(changes: &[Change]) -> Vec<Row<'_>> {
                 .unwrap_or("unchanged"),
             c.digest.as_deref(),
         );
-        let security = !c.advisories.is_empty();
+        let security = c.security;
         match rows.iter_mut().find(|r| {
             r.first.source == c.source
                 && r.first.registry == c.registry
@@ -252,7 +241,7 @@ impl Bodies<'_> {
     fn compose<'a>(&self, plan: &'a Plan) -> (Intent<'a>, String, String) {
         let mut text = tooling_section(plan.callouts());
         let (security, advisories) = security_section(plan.changes());
-        let (image, image_advisories) = image_section(plan.changes());
+        let image = image_section(plan.changes());
         text.push_str(&security);
         text.push_str(&image);
         text.push_str(&deprecation_section(plan.changes()));
@@ -297,11 +286,9 @@ impl Bodies<'_> {
         if plan.action().lockfile_pending {
             after.push_str("\nLockfile pending: regenerate and validate it before merging.\n");
         }
-        for details in [advisories, image_advisories] {
-            if !details.is_empty() {
-                after.push('\n');
-                after.push_str(&details);
-            }
+        if !advisories.is_empty() {
+            after.push('\n');
+            after.push_str(&advisories);
         }
         let body_notes: BTreeSet<_> = plan.changes().iter().flat_map(|c| &c.body_notes).collect();
         // Each note is fitted whole or cut where a block ends, with what it
@@ -1026,7 +1013,7 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
     // Each advisory once per package, worst first.
     let mut fixed: BTreeMap<(bool, Option<Severity>, &str, &str), &patchula_report::Advisory> =
         BTreeMap::new();
-    for change in changes.iter().filter(|c| c.image.is_none()) {
+    for change in changes {
         for advisory in &change.advisories {
             fixed
                 .entry((
@@ -1042,7 +1029,7 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
         return (String::new(), String::new());
     }
     let mut packages: Vec<&str> = Vec::new();
-    for change in changes.iter().filter(|c| c.image.is_none()) {
+    for change in changes {
         let name = package_name(&change.package);
         if !change.advisories.is_empty() && !packages.contains(&name) {
             packages.push(name);
@@ -1055,7 +1042,9 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
         listing(&packages)
     );
     let mut head = crate::body::Body::new(ADVISORY_CAP / 2, 0);
-    head.push(&headline, usize::MAX);
+    if changes.iter().any(|c| c.security) {
+        head.push(&headline, usize::MAX);
+    }
     let head = head.into_text();
     let by_package = packages.len() > 1;
     let opening = format!(
@@ -1110,52 +1099,12 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
     details.push_reserved(CLOSE);
     (head, details.into_text())
 }
-/// What the Count found comparing each rebuilt image's old and new SBOMs:
-/// for above the update table, the headline on what the rebuilds fix, what
-/// they bring in, one warning per image he can't vouch for, and plain
-/// notes; for below it, the collapsed table of fixed advisories.
-fn image_section(changes: &[crate::Change]) -> (String, String) {
-    let mut rows = Vec::new();
-    let mut listed = BTreeSet::new();
-    let mut verified: BTreeMap<&str, Option<Severity>> = BTreeMap::new();
-    let mut fixing: Vec<&str> = Vec::new();
+/// All fixes share the security table. Only newly introduced advisories
+/// need a separate callout. Coverage diagnostics live on the dashboard.
+fn image_section(changes: &[crate::Change]) -> String {
     let mut brings_in = Vec::new();
     let mut brings_in_listed = BTreeSet::new();
-    let mut warnings = BTreeSet::new();
-    let mut notes = BTreeSet::new();
-    for change in changes {
-        let Some(check) = &change.image else {
-            continue;
-        };
-        let image = code(&change.package);
-        let order = patchula_lookup::images::most_severe(check.fixed.iter().map(|f| f.id.as_str()));
-        for id in order {
-            let Some(advisory) = change.advisories.iter().find(|a| a.id == id) else {
-                listed.insert(id.to_owned());
-                continue;
-            };
-            verified.insert(&advisory.id, advisory.severity);
-            if !fixing.contains(&change.package.as_str()) {
-                fixing.push(&change.package);
-            }
-            for fixed in check.fixed.iter().filter(|f| f.id == id) {
-                let row = format!(
-                    "| {} | <kbd>{}</kbd> | {} | {} | {} | {} |\n",
-                    linked(&id_cell(&fixed.id), &advisory.url),
-                    cell(advisory.severity.map_or("unrated", Severity::as_str)),
-                    prose_cell(&fixed.package),
-                    code_cell(&fixed.old),
-                    fixed.new.as_deref().map_or("removed".into(), code_cell),
-                    prose_cell(&fixed.platforms.join(", ")),
-                );
-                if !rows.iter().any(|(_, r)| r == &row) {
-                    // Worst first; within a severity, in the order OSV's
-                    // ids sort, as found.
-                    let key = (advisory.severity.is_none(), advisory.severity, rows.len());
-                    rows.push((key, row));
-                }
-            }
-        }
+    for check in changes.iter().filter_map(|change| change.image.as_ref()) {
         for id in &check.introduced {
             match check.introduced_details.iter().find(|a| &a.id == id) {
                 Some(advisory) => {
@@ -1173,141 +1122,7 @@ fn image_section(changes: &[crate::Change]) -> (String, String) {
                 }
             }
         }
-        let previous = change
-            .current
-            .split_once('@')
-            .map(|(_, digest)| digest.chars().take(14).collect::<String>())
-            .unwrap_or_default();
-        use patchula_report::ImageState;
-        let warning = match check.state {
-            ImageState::NoSbom => format!(
-                "{image} publishes no SBOM for this image, and the Count doesn't open up image layers to look for himself. Treat it as an ordinary rebuild, or ask the publisher to attach an SBOM."
-            ),
-            ImageState::PreviousUnavailable => format!(
-                "The previous {image} image (`{}…`) is no longer available from its registry, so he has nothing to compare the new one against. Some registries, quay.io among them, delete an image once its tag moves on.",
-                cell(&previous)
-            ),
-            ImageState::SbomWithoutOs => format!(
-                "The SBOM for {image} lists no OS packages, and it was made by {}, which doesn't look for them. The image may have none, or the SBOM may leave them out.",
-                code(check.detail.as_deref().unwrap_or("an unknown tool"))
-            ),
-            ImageState::OsNotCovered => format!(
-                "{image} is built on {}, and OSV.dev has no advisories for it.",
-                prose_cell(check.os.as_deref().unwrap_or("an OS"))
-            ),
-            ImageState::Unreadable
-            | ImageState::PartialSources
-            | ImageState::Checked
-            | ImageState::NoOsPackages => String::new(),
-        };
-        if !warning.is_empty() {
-            if check.silenced.is_none() {
-                warnings.insert(warning);
-            }
-            continue;
-        }
-        let note = match check.state {
-            ImageState::NoOsPackages => format!(
-                "According to its SBOM, {image} has no OS packages, so there is nothing at the OS level for a rebuild to fix."
-            ),
-            ImageState::Unreadable => format!(
-                "The Count couldn't read {image}'s SBOM on this run ({}). He'll try again on the next run.",
-                prose_cell(check.detail.as_deref().unwrap_or("no answer"))
-            ),
-            ImageState::PartialSources
-            | ImageState::Checked
-            | ImageState::SbomWithoutOs
-            | ImageState::OsNotCovered
-                if !check.fixed.is_empty() =>
-            {
-                String::new()
-            }
-            ImageState::PartialSources
-            | ImageState::Checked
-            | ImageState::SbomWithoutOs
-            | ImageState::OsNotCovered
-            | ImageState::PreviousUnavailable
-            | ImageState::NoSbom => format!(
-                "The Count compared {image}'s old and new package lists. OSV.dev knows of no vulnerability that the new one fixes."
-            ),
-        };
-        if !note.is_empty() {
-            notes.insert(note);
-        }
-        if check.state == ImageState::PartialSources {
-            notes.insert(format!(
-                "{image}'s SBOM doesn't say which source package its {} OS packages come from, so the Count checked them under their own names. Advisories filed under a different source name may be missing.",
-                check.packages
-            ));
-        }
     }
-    // The collapsed table first: the headline above the update table takes
-    // what it leaves of the section's cap.
-    let mut details = String::new();
-    if !rows.is_empty() {
-        let opening = format!(
-            "<details>\n<summary><strong>Image advisories</strong> ({} fixed)</summary>\n\n| Advisory | Severity | Package | Old | New | Platforms |\n| --- | --- | --- | --- | --- | --- |\n",
-            verified.len()
-        );
-        rows.sort_by_key(|(key, _)| *key);
-        let mut table = crate::body::Body::new(IMAGE_TABLE_CAP, 0);
-        table.push(&opening, usize::MAX);
-        for (_, row) in &rows {
-            if table.room(usize::MAX) < row.len() {
-                break;
-            }
-            table.push(row, usize::MAX);
-        }
-        details.push_str(table.text());
-        if !listed.is_empty() {
-            details.push_str(&format!(
-                "\nAnd {} more listed by OSV: {}.\n",
-                listed.len(),
-                id_links(&listed, FIXED_LINKS)
-            ));
-        }
-        details.push_str(CLOSE);
-    }
-    // The section always ends on a block break, so the table after it
-    // starts its own block; with warnings, their callout and the breaks
-    // around them are reserved too, so a full section never drops or cuts
-    // them.
-    let reserve = if warnings.is_empty() {
-        BLOCK_BREAK
-    } else {
-        3 * BLOCK_BREAK + IMAGE_WARNING.len()
-    };
-    let mut text = crate::body::Body::new(IMAGE_CAP - details.len(), reserve);
-    if !rows.is_empty() {
-        let more = if listed.is_empty() {
-            String::new()
-        } else {
-            format!(
-                ", and OSV.dev lists {} more that the new image no longer has",
-                listed.len()
-            )
-        };
-        text.push(
-            &format!(
-                "> [!IMPORTANT]\n> **Fixes {}** ({}) in the OS packages of {}{more}.\n\n",
-                vulnerabilities(verified.len()),
-                severity_badges(verified.values().copied()),
-                listing(&fixing)
-            ),
-            usize::MAX,
-        );
-    } else if !listed.is_empty() {
-        text.push(
-            &format!(
-                "OSV.dev lists {} advisor{} that the new image no longer has, but the Count read no record that confirms one, so he doesn't count this rebuild as a security fix: {}.\n\n",
-                listed.len(),
-                if listed.len() == 1 { "y" } else { "ies" },
-                id_links(&listed, FIXED_LINKS)
-            ),
-            usize::MAX,
-        );
-    }
-    let also = if text.text().is_empty() { "" } else { " also" };
     let mut introduced = brings_in;
     if !brings_in_listed.is_empty() {
         let links = id_links(&brings_in_listed, BROUGHT_LINKS);
@@ -1325,41 +1140,16 @@ fn image_section(changes: &[crate::Change]) -> (String, String) {
             format!("and {} more listed by OSV: {links}", brings_in_listed.len())
         });
     }
-    if !introduced.is_empty() {
-        text.push(
-            &format!(
-                "The new image{also} brings in {}.\n\n",
-                introduced.join("; ")
-            ),
-            usize::MAX,
-        );
+    if introduced.is_empty() {
+        return String::new();
     }
-    if !warnings.is_empty() {
-        end_block(&mut text);
-        text.push_reserved(IMAGE_WARNING);
-        for warning in warnings {
-            text.push(&format!(">\n> {warning}\n"), usize::MAX);
-        }
-        end_block(&mut text);
-    }
-    for note in notes {
-        text.push(&format!("{note}\n\n"), usize::MAX);
-    }
-    end_block(&mut text);
-    (text.into_text(), details)
-}
-/// End `text`'s last block with a blank line, out of the reserve, unless
-/// it is empty or already ends so.
-fn end_block(text: &mut crate::body::Body) {
-    let current = text.text();
-    let missing = if current.is_empty() || current.ends_with("\n\n") {
-        ""
-    } else if current.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
-    text.push_reserved(missing);
+    let mut text = crate::body::Body::new(IMAGE_CAP, BLOCK_BREAK);
+    text.push(
+        &format!("The new image brings in {}.", introduced.join("; ")),
+        usize::MAX,
+    );
+    text.push_reserved("\n\n");
+    text.into_text()
 }
 /// Advisory IDs as osv.dev links, as many as fit in `budget` bytes, with a
 /// count of the rest.

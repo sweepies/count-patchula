@@ -75,7 +75,7 @@ fn shared(catalogs: Catalogs) -> impl Iterator<Item = (LookupKey, SharedCatalog)
 
 /// Independent ref or image digest reads run this many at once; the per-host
 /// governors do the real limiting.
-const DIGEST_FAN_OUT: usize = 100;
+pub(super) const DIGEST_FAN_OUT: usize = 100;
 /// SBOM reads are heavier than a digest's; fewer run at once.
 const SBOM_FAN_OUT: usize = 16;
 
@@ -251,27 +251,6 @@ fn flagged<V: Ord>(map: &mut BTreeMap<V, bool>, key: V, revalidate: bool) {
     map.entry(key)
         .and_modify(|flag| *flag |= revalidate)
         .or_insert(revalidate);
-}
-
-/// The advisory IDs one digest's SBOMs list, per the batch OSV listing.
-fn listed_ids(
-    sboms: &ImageSboms,
-    listing: &patchula_datasource::AdvisoryListing,
-    package: &str,
-    digest: &str,
-    platform: &str,
-) -> BTreeSet<String> {
-    let key = (package.to_owned(), digest.to_owned(), platform.to_owned());
-    match sboms.get(&key) {
-        Some(Ok(patchula_datasource::ImageSbom::Found(sbom))) => sbom
-            .queries()
-            .iter()
-            .filter_map(|q| listing.get(q))
-            .flatten()
-            .map(|(id, _)| id.clone())
-            .collect(),
-        _ => BTreeSet::new(),
-    }
 }
 
 /// The versions each catalog key's lookup describes: what every evaluated
@@ -613,58 +592,44 @@ impl Engine {
         let phase = PhaseTrace::new("lookup");
         let started = Instant::now();
         let plan = beside(&mut prefetch, self.plan_lookups(&mut work, discovery)).await?;
-        // Every pinned image's current digest is read whatever the lookup
-        // finds, so those SBOM reads run beside the lookup and digest
-        // stages; the image stage reads only what they leave.
-        let current_reads = current_sbom_reads(&work);
-        let current_sboms = self.read_sboms(current_reads.clone(), sent);
-        let stages = async {
-            let (prefetched, ahead) = self
-                .fetch_lookups(&plan, prefetch, &mut work, &mut lookups, now, sent)
+        let (prefetched, ahead) = self
+            .fetch_lookups(&plan, prefetch, &mut work, &mut lookups, now, sent)
+            .await?;
+        {
+            let _phase = PhaseTrace::new("lookup.dates");
+            let Lookups {
+                catalogs,
+                advisories,
+                settled,
+                ..
+            } = &mut lookups;
+            self.settle_dates(&work, catalogs, advisories, settled, now)
                 .await?;
-            {
-                let _phase = PhaseTrace::new("lookup.dates");
-                let Lookups {
-                    catalogs,
-                    advisories,
-                    settled,
-                    ..
-                } = &mut lookups;
-                self.settle_dates(&work, catalogs, advisories, settled, now)
-                    .await?;
-            }
-            // The prefetch's own time plus the lookup work after both it and
-            // the scan ended; the OSV batch may overlap the prefetch.
-            let lookup = prefetched.micros
-                + micros(if prefetched.ended > started {
-                    prefetched.ended
-                } else {
-                    started
-                });
-            drop(phase);
-            let phase = PhaseTrace::new("policy.evaluate");
-            let (eval_keys, proposal_cpu_time) =
-                self.evaluate_lookups(&mut work, &lookups, now).await?;
-            drop(phase);
-            let started = Instant::now();
-            let phase = PhaseTrace::new("digest");
-            let wanted = self
-                .resolve_digests(eval_keys, &mut lookups, &plan.waits, sent)
-                .await?;
-            let digest = micros(started);
-            drop(phase);
-            Ok::<_, Error>((lookup, proposal_cpu_time, wanted, digest, ahead))
-        };
-        let ((lookup, proposal_cpu_time, wanted, digest, ahead), current_sboms) =
-            tokio::try_join!(stages, async { Ok::<_, Error>(current_sboms.await) })?;
+        }
+        // The prefetch's own time plus the lookup work after both it and
+        // the scan ended; the OSV batch may overlap the prefetch.
+        let lookup = prefetched.micros
+            + micros(if prefetched.ended > started {
+                prefetched.ended
+            } else {
+                started
+            });
+        drop(phase);
+        let phase = PhaseTrace::new("policy.evaluate");
+        let (eval_keys, proposal_cpu_time) =
+            self.evaluate_lookups(&mut work, &lookups, now).await?;
+        drop(phase);
+        let started = Instant::now();
+        let phase = PhaseTrace::new("digest");
+        let wanted = self
+            .resolve_digests(eval_keys, &mut lookups, &plan.waits, sent)
+            .await?;
+        let digest = micros(started);
+        drop(phase);
         self.save_lookup_hints(&plan, &wanted).await?;
         let started = Instant::now();
         let phase = PhaseTrace::new("image");
-        let (mut reads, mut sboms) = ahead;
-        reads.extend(current_reads);
-        sboms.extend(current_sboms);
-        self.read_images(&work, &mut lookups, (reads, sboms), sent)
-            .await?;
+        self.read_images(&work, &mut lookups, ahead, sent).await?;
         let image = micros(started);
         drop(phase);
         // The catalogs that came from a stored view and could feed a version
@@ -762,7 +727,13 @@ impl Engine {
             };
         };
         let ignored = eval.ignored(dep);
-        let versions = eval.needs_lookup(dep);
+        // An image needs its tags to find repository advisories even
+        // when only security.apply enables version updates.
+        let versions = eval.needs_lookup(dep)
+            || (dep.source == Source::Docker
+                && self.advisories
+                && config.is_some_and(|c| c.security.advisories)
+                && eval.security_fix_reads_catalog(dep));
         let forge = eval.needs_forge_catalog(dep);
         let digest_policy = eval.digest_policy_applies(dep);
         let current_ref = (dep.proposing().pin.commit
@@ -794,6 +765,7 @@ impl Engine {
             versions,
             forge,
             advisory,
+            image_matches: None,
             current_ref,
             digest_policy,
             ignored,
@@ -1106,8 +1078,17 @@ impl Engine {
                 refs,
             )
         };
-        let ((others, modules, images, (mut prefetched, refs)), (advisories, mut asked)) =
-            tokio::join!(reads, advisories);
+        // Pinned SBOMs can identify which product a repository advisory
+        // describes. Read them once, alongside the catalog and OSV lanes.
+        let (
+            (others, modules, images, (mut prefetched, refs)),
+            (advisories, mut asked),
+            (current_reads, current_sboms),
+        ) = tokio::join!(
+            reads,
+            advisories,
+            Box::pin(self.read_current_sboms(work, sent))
+        );
         // A listing answered from state was still read from OSV's URLs.
         // The same rule `osv` stored the rows by: a public input's rows are
         // public, since a credential or a covered URL scoped them too.
@@ -1146,7 +1127,9 @@ impl Engine {
             BTreeMap::new()
         });
         let (modules, module_catalogs, settled) = modules?;
-        let (images, ahead) = images?;
+        let (images, mut ahead) = images?;
+        ahead.sboms.0.extend(current_reads);
+        ahead.sboms.1.extend(current_sboms);
         for aged in [others?, modules].into_iter().chain(images) {
             lookups.catalogs.extend(shared(aged.catalogs));
             lookups.evidence.extend(aged.evidence);
@@ -1184,6 +1167,8 @@ impl Engine {
                 });
             }
         }
+        // Boxed: its future is large.
+        Box::pin(self.read_repository_advisories(work, lookups, &ahead.sboms.1, sent)).await;
         // A vulnerable dependency's fix may be newer than a catalog reused
         // under its release-age wait, so those catalogs are read again. So is a
         // forge action's: its tags may have moved, and their commits are its pins.
@@ -1197,10 +1182,8 @@ impl Engine {
                 let dep = &repo.dependencies[i];
                 let advisory_found = dep
                     .needs
-                    .advisory
-                    .as_ref()
-                    .and_then(|q| lookups.advisories.get(q))
-                    .is_some_and(|found| !found.is_empty());
+                    .found(&lookups.advisories)
+                    .is_some_and(|(_, found)| !found.is_empty());
                 // Its fix reads the catalog, so a dependency that read none
                 // so far (a lockfile package, or one whose rules turn every
                 // version update off while `security.apply` turns one on)
@@ -1455,10 +1438,7 @@ impl Engine {
                     let Some(Ok(catalog)) = settled.evaluated(catalogs, key) else {
                         continue;
                     };
-                    let query = dep.needs.advisory.as_ref();
-                    let found = query.and_then(|query| {
-                        advisories.get(query).map(|found| (query, found.as_slice()))
-                    });
+                    let found = dep.needs.found(advisories);
                     let mut request = |result: patchula_lookup::EvaluationResult| {
                         if let Some(versions) = Evaluation::dates_wanted(result) {
                             wanted.entry(key.clone()).or_default().extend(versions);
@@ -1557,12 +1537,7 @@ impl Engine {
                 if let Some(eval) = eval
                     && !dep.needs.ignored
                 {
-                    let found = dep.needs.advisory.as_ref().and_then(|query| {
-                        lookups
-                            .advisories
-                            .get(query)
-                            .map(|found| (query, found.as_slice()))
-                    });
+                    let found = dep.needs.found(&lookups.advisories);
                     let catalog = dep
                         .needs
                         .catalog_key
@@ -1848,7 +1823,15 @@ impl Engine {
             sent,
             |sources, (package, digest, platform)| {
                 (package.clone(), async move {
-                    let result = sources.image_sbom(&package, &digest, &platform).await;
+                    let (mut result, access) =
+                        patchula_http::tracked(sources.image_sbom(&package, &digest, &platform))
+                            .await;
+                    // Private application module names must not reach OSV.
+                    if !self.public_read(&access)
+                        && let Ok(patchula_datasource::ImageSbom::Found(sbom)) = &mut result
+                    {
+                        sbom.libraries.clear();
+                    }
                     (
                         (package, digest, platform),
                         result.map_err(|e| e.to_string()),
@@ -1859,14 +1842,53 @@ impl Engine {
         .await
     }
 
-    /// Stage: images — SBOM reads for pinned digests and the OSV
-    /// image-advisory comparison for replacements. `current` holds the
-    /// reads `current_sbom_reads` named and their SBOMs, already read.
+    /// Read each pin's configured platforms, then any fallback needed to
+    /// identify its application before repository advisories are matched.
+    async fn read_current_sboms(&self, work: &[Work], sent: &Mutex<SentImages>) -> SbomReads {
+        let mut reads = BTreeMap::new();
+        let mut pins = Vec::new();
+        for repo in work {
+            let Some(config) = &repo.config else { continue };
+            let platforms = &config.security.image_platforms;
+            for dep in &repo.dependencies {
+                let Some(old) = dep.digest.as_ref().filter(|_| dep.needs.sboms) else {
+                    continue;
+                };
+                pins.push((dep, old, platforms));
+                for platform in platforms {
+                    flagged(
+                        &mut reads,
+                        (dep.package.clone(), old.clone(), platform.clone()),
+                        dep.needs.revalidate,
+                    );
+                }
+            }
+        }
+        let mut sboms = self.read_sboms(reads.clone(), sent).await;
+        let mut extra = BTreeMap::new();
+        for (dep, old, platforms) in pins {
+            if let Some(platform) = image_fallback(&sboms, &dep.package, old, platforms) {
+                let key = (dep.package.clone(), old.clone(), platform);
+                if reads
+                    .get(&key)
+                    .is_none_or(|fresh| dep.needs.revalidate && !fresh)
+                {
+                    flagged(&mut extra, key, dep.needs.revalidate);
+                }
+            }
+        }
+        reads.extend(extra.clone());
+        sboms.extend(self.read_sboms(extra, sent).await);
+        (reads, sboms)
+    }
+
+    /// Stage: images — reuse the current SBOMs, read replacements and
+    /// compare the two through OSV.
     pub(super) async fn read_images(
         &self,
         work: &[Work],
         lookups: &mut Lookups,
-        current: (BTreeMap<(String, String, String), bool>, ImageSboms),
+        current: SbomReads,
         sent: &Mutex<SentImages>,
     ) -> Result<()> {
         // Every pinned image's current digest is read, so the dashboard shows a
@@ -1923,13 +1945,8 @@ impl Engine {
         let mut fallback_reads = BTreeMap::new();
         for (_, package, digests, configured, listed, revalidate) in &mut image_deps {
             for digest in digests.iter() {
-                let side = image_side(
-                    &image_sboms,
-                    package.as_str(),
-                    digest,
-                    configured.as_slice(),
-                );
-                let Some(platform) = patchula_lookup::images::fallback(&side) else {
+                let Some(platform) = image_fallback(&image_sboms, package, digest, configured)
+                else {
                     continue;
                 };
                 for digest in digests.iter() {
@@ -1997,10 +2014,8 @@ impl Engine {
                     .collect::<Vec<_>>()
             })
             .collect();
-        // Which advisories a rebuild leaves behind comes from the IDs alone, but
-        // only a record read in full marks it a security fix. The most severe
-        // few it fixes or brings in are read; when every fix read is
-        // withdrawn, the next ones are read in rank order until one isn't.
+        // Read every possible fix to verify it and recover aliases before
+        // applying security policy. Only introduced advisories are sampled.
         let ((image_listing, image_found, raw_listing, image_observed), osv_failure) =
             if image_queries_all.is_empty() {
                 (Default::default(), None)
@@ -2023,62 +2038,35 @@ impl Engine {
                     // As OSV listed it, before withdrawn records are dropped:
                     // what the advisory inputs hash, as the poller's reads do.
                     let raw = listing.clone();
-                    let mut fixes = Vec::new();
                     let mut wanted = BTreeSet::new();
                     for (package, old, new, platforms) in &replacements {
-                        let (mut fixed, mut introduced) = (BTreeSet::new(), BTreeSet::new());
-                        for platform in platforms {
-                            let before = listed_ids(&image_sboms, &listing, package, old, platform);
-                            let after = listed_ids(&image_sboms, &listing, package, new, platform);
-                            fixed.extend(before.difference(&after).cloned());
-                            introduced.extend(after.difference(&before).cloned());
-                        }
-                        let ranked = |ids: &BTreeSet<String>| -> Vec<String> {
-                            patchula_lookup::images::most_severe(ids.iter().map(String::as_str))
-                                .into_iter()
-                                .map(str::to_owned)
-                                .collect()
-                        };
-                        wanted.extend(
-                            ranked(&introduced)
-                                .into_iter()
-                                .take(patchula_lookup::images::SHOWN),
-                        );
-                        fixes.push(ranked(&fixed));
-                    }
-                    let mut found = patchula_lookup::images::Found::new();
-                    let mut fetched = BTreeSet::<String>::new();
-                    let mut verified = BTreeSet::<String>::new();
-                    loop {
-                        for ranked in &fixes {
-                            if ranked.iter().any(|id| verified.contains(id)) {
-                                continue;
-                            }
+                        let platforms: Vec<_> = platforms.iter().cloned().collect();
+                        let before = image_side(&image_sboms, package, old, &platforms);
+                        let after = image_side(&image_sboms, package, new, &platforms);
+                        if let Some(check) = patchula_lookup::images::compare(
+                            (old, &before),
+                            (new, &after),
+                            &listing,
+                        ) {
+                            wanted.extend(check.fixed.into_iter().map(|f| f.id));
                             wanted.extend(
-                                ranked
-                                    .iter()
-                                    .filter(|id| !fetched.contains(*id))
-                                    .take(patchula_lookup::images::SHOWN)
-                                    .cloned(),
+                                check
+                                    .introduced
+                                    .into_iter()
+                                    .take(patchula_lookup::images::SHOWN),
                             );
                         }
-                        let batch: BTreeSet<String> =
-                            wanted.difference(&fetched).cloned().collect();
-                        if batch.is_empty() {
-                            break;
-                        }
-                        let records = self
-                            .sources
-                            .advisory_records(&listing, osv, |id| batch.contains(id))
-                            .await?;
-                        for (query, advisories) in records {
-                            verified.extend(advisories.iter().map(|a| a.id.clone()));
-                            found.entry(query).or_default().extend(advisories);
-                        }
-                        fetched.extend(batch);
                     }
+                    let found = self
+                        .sources
+                        .advisory_records(&listing, osv, |id| wanted.contains(id))
+                        .await?;
+                    let verified: BTreeSet<_> =
+                        found.values().flatten().map(|a| a.id.as_str()).collect();
                     for ids in listing.values_mut() {
-                        ids.retain(|(id, _)| !fetched.contains(id) || verified.contains(id));
+                        ids.retain(|(id, _)| {
+                            !wanted.contains(id) || verified.contains(id.as_str())
+                        });
                     }
                     Ok::<_, patchula_datasource::Error>((listing, found, raw, observed))
                 }));
@@ -2151,7 +2139,7 @@ impl Engine {
     /// `read` for each key, the flagged ones through `fresh`, `fan_out` at a
     /// time. `read` names the package its key's credentialed read marks in
     /// `sent`; `counted` advances the current progress stage per key.
-    async fn read_each<'a, K, R, Fut>(
+    pub(super) async fn read_each<'a, K, R, Fut>(
         &'a self,
         keys: BTreeMap<K, bool>,
         fresh: &'a Sources,
@@ -2216,32 +2204,6 @@ fn replacements<'a>(
         .filter(|new| Some(*new) != dep.digest.as_ref())
         .cloned()
         .collect()
-}
-
-/// The SBOM reads of every pinned image's current digest on its
-/// repository's platforms, flagged where a retry reads them again. They are
-/// known once `plan_lookups` has set each dependency's needs, and are the
-/// first reads `read_images` would make for those digests.
-fn current_sbom_reads(work: &[Work]) -> BTreeMap<(String, String, String), bool> {
-    let mut reads = BTreeMap::new();
-    for repo in work {
-        let (Some(_), Some(config)) = (&repo.evaluator, &repo.config) else {
-            continue;
-        };
-        for dep in &repo.dependencies {
-            let Some(old) = dep.dependency.digest.as_ref().filter(|_| dep.needs.sboms) else {
-                continue;
-            };
-            for platform in &config.security.image_platforms {
-                flagged(
-                    &mut reads,
-                    (dep.package.clone(), old.clone(), platform.clone()),
-                    dep.needs.revalidate,
-                );
-            }
-        }
-    }
-    reads
 }
 
 /// Record that a read for `package` carried credentials.

@@ -296,6 +296,10 @@ impl Plan {
     pub fn changes(&self) -> &[Change] {
         &self.changes
     }
+    /// Whether any change on this branch qualifies for security priority.
+    pub(crate) fn security(&self) -> bool {
+        self.changes.iter().any(|change| change.security)
+    }
     /// The files the write puts on the branch, by path.
     pub fn contents(&self) -> &BTreeMap<String, String> {
         &self.contents
@@ -737,6 +741,10 @@ pub struct Change {
     /// Whether its rules let it skip `prs.concurrent` and `prs.perHour`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_pr_limits: bool,
+    /// Whether the update receives security priority. A routine image
+    /// update can also fix advisories.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub security: bool,
     /// Advisories affecting the current version that this change leaves behind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<patchula_report::Advisory>,
@@ -1487,10 +1495,11 @@ fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
                     |p| p.body_notes.clone(),
                 ),
                 skip_pr_limits: p.map_or(config.defaults.skip_pr_limits, |p| p.skip_pr_limits),
+                security: !u.fixes.is_empty(),
                 advisories: item
                     .advisories
                     .iter()
-                    .filter(|a| u.fixes.contains(&a.id))
+                    .filter(|a| u.fixes_advisory(a))
                     .cloned()
                     .collect(),
                 image: u.image.clone(),
@@ -2008,7 +2017,7 @@ pub fn batch_plan(
                     policy: None,
                     release_age: None,
                     fixes,
-                    image: target.image.clone(),
+                    image: proposed.and_then(|(_, proposed)| proposed.image.clone()),
                     cooldown,
                 },
                 advisories,
@@ -2191,6 +2200,7 @@ mod frozen_bytes {
             release_notes: true,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: false,
             advisories: Vec::new(),
             image: None,
             via: Vec::new(),

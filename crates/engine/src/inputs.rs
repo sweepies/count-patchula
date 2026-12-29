@@ -227,6 +227,18 @@ impl Engine {
                 let content = lookups.osv_failure.is_none().then(|| listed(query));
                 rows.push(advisory(query, lookups.image_listing_public, content));
             }
+            for query in lookups
+                .repository_queries
+                .get(&hint.repository)
+                .into_iter()
+                .flatten()
+            {
+                let content = lookups
+                    .advisory_listing
+                    .contains_key(query)
+                    .then(|| listed(query));
+                rows.push(advisory(query, false, content));
+            }
             // Digests are read live every run; the poller does not watch
             // them yet.
             let digest =

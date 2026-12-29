@@ -34,7 +34,7 @@ fn derives() -> Vec<Registered> {
         erase(crate::docker::OCI_TAGS),
         erase(crate::docker::OCI_VERSION_TAGS),
         erase(crate::images::IMAGE_PLATFORM),
-        erase(crate::images::SBOM_OS),
+        erase(crate::images::SBOM_PACKAGES),
         erase(crate::forge::FORGE_GITLAB_TAGS),
         erase(crate::forge::FORGE_GITEA_TAGS),
         erase(crate::github::GITHUB_RELEASE_HEAD),

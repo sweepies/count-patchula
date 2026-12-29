@@ -1,6 +1,5 @@
-//! Published SBOMs of container images, read by digest. The OS packages they
-//! list become OSV queries under their source package names. Image layers are
-//! never read.
+//! Published image SBOMs, read by digest. OS packages use their source
+//! names, libraries their ecosystem and package name. No layers are read.
 use super::*;
 use crate::docker::{Read, identity, validate_digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -55,7 +54,7 @@ fn referrer_descriptor_candidate(descriptor: &Value) -> bool {
         )
 }
 
-/// The OS-level contents of one platform's SBOM.
+/// The package contents of one platform's SBOM.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sbom {
     pub source: SbomSource,
@@ -72,19 +71,23 @@ pub struct Sbom {
     pub sources: BTreeSet<(String, String)>,
     /// Whether the SBOM says which source package each binary comes from.
     pub sources_known: bool,
+    /// Versioned application packages, independent of the base OS.
+    pub libraries: BTreeSet<AdvisoryQuery>,
 }
 impl Sbom {
     pub fn queries(&self) -> BTreeSet<AdvisoryQuery> {
-        let Some(ecosystem) = &self.ecosystem else {
-            return BTreeSet::new();
-        };
-        self.sources
+        self.libraries
             .iter()
-            .map(|(package, version)| AdvisoryQuery {
-                ecosystem: ecosystem.clone(),
-                package: package.clone(),
-                version: version.clone(),
-            })
+            .cloned()
+            .chain(self.ecosystem.iter().flat_map(|ecosystem| {
+                self.sources
+                    .iter()
+                    .map(move |(package, version)| AdvisoryQuery {
+                        ecosystem: ecosystem.clone(),
+                        package: package.clone(),
+                        version: version.clone(),
+                    })
+            }))
             .collect()
     }
 }
@@ -123,6 +126,7 @@ struct Compact {
     distro: Option<(String, String)>,
     sources: BTreeSet<(String, String)>,
     sources_known: bool,
+    libraries: BTreeSet<AdvisoryQuery>,
 }
 
 /// The stored form of an image config: only the platform it names.
@@ -227,14 +231,17 @@ fn decode(text: &str) -> String {
 }
 
 type Purl = (String, String, String, String, BTreeMap<String, String>);
-/// The parts of an OS package purl: type, namespace, name, version and qualifiers.
+/// Split before decoding so a scoped name keeps its escaped @ and slashes.
 fn purl(text: &str) -> Option<Purl> {
     let rest = text.strip_prefix("pkg:")?;
-    let (rest, qualifiers) = rest.split_once('?').unwrap_or((rest, ""));
     let (rest, _) = rest.split_once('#').unwrap_or((rest, ""));
+    let (rest, qualifiers) = rest.split_once('?').unwrap_or((rest, ""));
     let (path, version) = rest.rsplit_once('@')?;
-    let mut parts = path.splitn(3, '/');
-    let (kind, namespace, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let (kind, path) = path.split_once('/')?;
+    let (namespace, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if name.is_empty() || version.is_empty() || version.contains(char::is_whitespace) {
+        return None;
+    }
     let qualifiers = qualifiers
         .split('&')
         .filter_map(|q| q.split_once('='))
@@ -242,11 +249,56 @@ fn purl(text: &str) -> Option<Purl> {
         .collect();
     Some((
         kind.to_owned(),
-        namespace.to_ascii_lowercase(),
+        decode(namespace),
         decode(name),
         decode(version),
         qualifiers,
     ))
+}
+
+/// Map public registry identities to OSV, preserving case in Go paths.
+/// A package from another registry cannot be identified by its name alone.
+fn library(
+    kind: &str,
+    namespace: &str,
+    name: &str,
+    version: &str,
+    qualifiers: &BTreeMap<String, String>,
+) -> Option<AdvisoryQuery> {
+    if qualifiers.contains_key("repository_url") || qualifiers.contains_key("vcs_url") {
+        return None;
+    }
+    let path = || {
+        if namespace.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{namespace}/{name}")
+        }
+    };
+    let (ecosystem, package, version) = match kind {
+        "golang" if !namespace.is_empty() || name.contains('/') || name == "stdlib" => {
+            ("Go", path(), version.strip_prefix('v').unwrap_or(version))
+        }
+        "npm" if namespace.is_empty() || namespace.starts_with('@') => ("npm", path(), version),
+        "cargo" if namespace.is_empty() => ("crates.io", name.to_owned(), version),
+        "pypi" if namespace.is_empty() => ("PyPI", patchula_words::pep503(name), version),
+        "maven" if !namespace.is_empty() => ("Maven", format!("{namespace}:{name}"), version),
+        "nuget" if namespace.is_empty() => ("NuGet", name.to_owned(), version),
+        "gem" if namespace.is_empty() => ("RubyGems", name.to_owned(), version),
+        "composer" if !namespace.is_empty() => ("Packagist", path(), version),
+        _ => return None,
+    };
+    if version.is_empty()
+        || matches!(version, "(devel)" | "unknown" | "NOASSERTION")
+        || version.contains(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(AdvisoryQuery {
+        ecosystem: ecosystem.to_owned(),
+        package,
+        version: version.to_owned(),
+    })
 }
 
 /// An SPDX 2.x document, an in-toto statement around one, a DSSE envelope
@@ -449,6 +501,7 @@ fn compact(mut document: SbomDocument) -> Option<Compact> {
         namespace: None,
         distro: None,
         sources: BTreeSet::new(),
+        libraries: BTreeSet::new(),
     };
     for package in &spdx.packages {
         let listed = package.id.as_deref().is_some_and(|id| derived.contains(id));
@@ -462,6 +515,13 @@ fn compact(mut document: SbomDocument) -> Option<Compact> {
                 continue;
             };
             if !matches!(kind.as_str(), "deb" | "apk" | "rpm") {
+                if let Some(query) = library(&kind, &namespace, &name, &version, &qualifiers) {
+                    compact.libraries.insert(query);
+                }
+                continue;
+            }
+            let namespace = namespace.to_ascii_lowercase();
+            if namespace.is_empty() {
                 continue;
             }
             compact.packages += 1;
@@ -512,8 +572,8 @@ fn compact(mut document: SbomDocument) -> Option<Compact> {
     }
     Some(compact)
 }
-pub(crate) const SBOM_OS: patchula_http::Derived<patchula_http::CacheError> =
-    patchula_http::Derived::new("sbom-os", 14, compact_sbom);
+pub(crate) const SBOM_PACKAGES: patchula_http::Derived<patchula_http::CacheError> =
+    patchula_http::Derived::new("sbom-packages", 1, compact_sbom);
 
 /// OSV's ecosystem name for an OS release, when OSV covers it.
 fn ecosystem(kind: &str, namespace: &str, distro: Option<&(String, String)>) -> Option<String> {
@@ -954,7 +1014,7 @@ impl Client {
                 digest,
                 Read::Blob {
                     accept: BLOB,
-                    derived: SBOM_OS,
+                    derived: SBOM_PACKAGES,
                 },
             )
             .await?;
@@ -987,6 +1047,7 @@ fn found(compact: Compact, source: SbomSource) -> ImageSbom {
             }
         }),
         sources: compact.sources,
+        libraries: compact.libraries,
         sources_known: compact.sources_known,
     })
 }
@@ -1016,6 +1077,56 @@ mod tests {
     }
     fn package(purl: &str) -> Value {
         json!({"name": "x", "externalRefs": [{"referenceType": "purl", "referenceLocator": purl}]})
+    }
+
+    #[test]
+    fn libraries_are_queried_by_registry_identity_even_without_a_distro() {
+        let mut packages = Vec::new();
+        let mut expected = BTreeSet::new();
+        for (purl, ecosystem, name, version) in [
+            (
+                "golang/github.com/Owner/project/backend@v1.2.0",
+                "Go",
+                "github.com/Owner/project/backend",
+                "1.2.0",
+            ),
+            ("npm/%40scope/pkg@2.0.1", "npm", "@scope/pkg", "2.0.1"),
+            ("npm/foo@1.2.3", "npm", "foo", "1.2.3"),
+            ("pypi/My_Pkg@1.0rc2", "PyPI", "my-pkg", "1.0rc2"),
+            ("cargo/bytes@1.8.0", "crates.io", "bytes", "1.8.0"),
+            (
+                "maven/org.example/app@1.0",
+                "Maven",
+                "org.example:app",
+                "1.0",
+            ),
+            ("nuget/Lib@3.0.0", "NuGet", "Lib", "3.0.0"),
+            ("gem/rack@2.2.0", "RubyGems", "rack", "2.2.0"),
+            (
+                "composer/vendor/pkg@1.0.0",
+                "Packagist",
+                "vendor/pkg",
+                "1.0.0",
+            ),
+        ] {
+            packages.push(package(&format!("pkg:{purl}")));
+            expected.insert(AdvisoryQuery {
+                ecosystem: ecosystem.into(),
+                package: name.into(),
+                version: version.into(),
+            });
+        }
+        for skipped in [
+            "pkg:npm/name",
+            "pkg:npm/name@1?repository_url=https://other.example",
+            "pkg:golang/example.com/x@(devel)",
+            "pkg:generic/foo@1",
+        ] {
+            packages.push(package(skipped));
+        }
+        let compact = parse(json!({"spdxVersion":"SPDX-2.3","packages":packages}));
+        assert_eq!(compact.packages, 0);
+        assert_eq!(compact.libraries, expected);
     }
 
     #[test]

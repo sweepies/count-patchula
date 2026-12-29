@@ -300,7 +300,7 @@ See [reference data](/guide/configuration/#reference-data).
 ### Advisories from OSV.dev {#advisories}
 
 - **Renovate:** `vulnerabilityAlerts` reads the repository's Dependabot alerts and opens separate alert PRs
-- **The Count:** OSV.dev only, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
+- **The Count:** OSV.dev, and for container images the advisories their source repository publishes, on by default; updates that fix an advisory are marked and labeled, with no separate alert PRs
 - **Why:** Works without Dependabot or the App's `vulnerability_alerts` permission, and fits one batched query per run
 
 See [security advisories](/guide/security/).
@@ -308,7 +308,7 @@ See [security advisories](/guide/security/).
 ### Image rebuild advisories {#image-advisories}
 
 - **Renovate:** Vulnerability alerts cover package ecosystems, not the OS packages inside an image
-- **The Count:** Compares a pinned image's old and new SBOMs through OSV.dev; a rebuild whose new digest no longer has an advisory the old digest had is a security update
+- **The Count:** Compares OS packages and application libraries in a pinned image's old and new SBOMs through OSV.dev and gives high and critical package fixes security priority
 - **Why:** Rebuilds of a pinned tag are mostly OS security fixes, which otherwise look like any other digest change
 
 See [container image rebuilds](/guide/security/#container-image-rebuilds).

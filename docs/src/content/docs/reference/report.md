@@ -169,9 +169,9 @@ when this list is not empty.
 | `group` | The group name from configuration, the built-in [Pkl repository group](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) (`owner/repo`), or null |
 | `policy` | Optional. The policy that applies: versions, wait, windows, merge, labels. `waitHours` is the effective wait: a committed Cargo cooldown is already folded in |
 | `releaseAge` | Optional. `publishedAt` and the `evaluatedAt` it was judged against |
-| `fixes` | Optional. IDs of the current version's advisories that the target no longer has |
+| `fixes` | Optional. IDs resolved by a security update. Routine image updates still list package fixes under `image.fixed` |
 | `cooldown` | Optional. On a security fix, the committed Cargo cooldown the target may sit inside: `hours` and the config `file`. The lockfile run's Cargo must allow the too-new release for this update |
-| `image` | Optional. For a pinned image's new digest, the SBOM comparison: `state`, the compared `platforms`, the `sboms` read (`digest`, `source`, `generator`), `os`, `packages`, the `fixed` advisories with their `package`, `old` and `new` versions and `platforms`, `introduced` advisory IDs (most severe first), `introducedDetails` (OSV's records for up to five of them), `detail` and `silenced` |
+| `image` | Optional. For a pinned image's new digest, the SBOM comparison: `state`, the compared `platforms`, the `sboms` read (`digest`, `source`, `generator`), `os`, `packages`, the `fixed` advisories with their `package` (libraries use `ecosystem:name`), `old` and `new` versions and `platforms`, `introduced` advisory IDs (most severe first), `introducedDetails` (OSV's records for up to five of them), `detail` and `silenced` |
 
 ## Dependency metadata
 

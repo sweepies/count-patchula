@@ -235,7 +235,9 @@ impl<'a> Dashboard<'a> {
                     .iter()
                     .filter_map(|u| u.image.as_deref())
                     .find(|check| check.state == patchula_report::ImageState::PreviousUnavailable);
-                for check in metadata.image.iter().chain(previous) {
+                // An unavailable previous digest already explains why the
+                // comparison cannot run. Show one coverage gap per pin.
+                if let Some(check) = previous.or(metadata.image.as_ref()) {
                     self.images.push((&file.path, dep, check));
                 }
                 if let Some(message) = &metadata.deprecated {
@@ -276,6 +278,24 @@ impl<'a> Dashboard<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_previous_digest_explains_the_gap_once_per_pin() {
+        let repo: Repository = serde_json::from_value(json!({
+            "repository":"demo/app","status":"complete","reason":null,
+            "packageFiles":[{"path":"Dockerfile","dependencies":[{
+                "manager":"dockerfile","name":"base","package":"base","current":{"value":"1"},
+                "metadata":{"source":"docker","kinds":[],"locations":[],"image":{"state":"no-sbom"}},
+                "updates":[{"updateType":"digest","image":{"state":"previous-unavailable"}}]
+            }]}]
+        })).unwrap();
+        let dashboard = Dashboard::collect(&repo, &[], &[], &[]);
+        assert_eq!(dashboard.images.len(), 1);
+        assert_eq!(
+            dashboard.images[0].2.state,
+            patchula_report::ImageState::PreviousUnavailable
+        );
+    }
 
     #[test]
     fn retry_uses_package_and_source_even_when_names_and_messages_collide() {

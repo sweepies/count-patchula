@@ -540,6 +540,7 @@ struct Vulnerability<'a> {
     name: &'a str,
     current: String,
     advisory: &'a patchula_report::Advisory,
+    fix: Option<String>,
     files: Vec<&'a str>,
 }
 
@@ -559,18 +560,33 @@ fn vulnerabilities(repo: &Repository) -> Vec<Vulnerability<'_>> {
                 .clone()
                 .unwrap_or_else(|| updates::current(dep));
             for advisory in &metadata.advisories {
+                // An SBOM comparison can prove a fix even when there is no
+                // published fixed release for the image.
+                let fix = || {
+                    advisory.fixed_in.clone().or_else(|| {
+                        dep.updates
+                            .iter()
+                            .find(|u| u.fixes_advisory(advisory))
+                            .and_then(patchula_report::Update::fix_target)
+                    })
+                };
                 let same = found.iter_mut().find(|v| {
                     v.name == dep.name && v.current == current && v.advisory.id == advisory.id
                 });
                 match same {
-                    Some(v) if !v.files.contains(&file.path.as_str()) => {
-                        v.files.push(&file.path);
+                    Some(v) => {
+                        if v.fix.is_none() {
+                            v.fix = fix();
+                        }
+                        if !v.files.contains(&file.path.as_str()) {
+                            v.files.push(&file.path);
+                        }
                     }
-                    Some(_) => {}
                     None => found.push(Vulnerability {
                         name: &dep.name,
                         current: current.clone(),
                         advisory,
+                        fix: fix(),
                         files: vec![&file.path],
                     }),
                 }
@@ -625,8 +641,7 @@ fn details(out: &mut String, style: &Style, indent: usize, repo: &Repository) {
                     (format!("{} {}", v.name, v.current), Paint::Bold),
                     (id, Paint::Plain),
                     (
-                        advisory
-                            .fixed_in
+                        v.fix
                             .as_ref()
                             .map_or("no fix yet".into(), |v| format!("fixed in {v}")),
                         Paint::Plain,

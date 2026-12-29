@@ -404,6 +404,7 @@ mod security_tests {
             release_notes: true,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: true,
             advisories: vec![advisory],
             image: None,
             via: Vec::new(),
@@ -472,7 +473,7 @@ mod security_tests {
 }
 
 mod image_tests {
-    use super::{BODY_LIMIT, IMAGE_CAP, IMAGE_TABLE_CAP, IMAGE_WARNING, image_section};
+    use super::{ADVISORY_CAP, BODY_LIMIT, image_section, security_section};
     use patchula_report::{ImageAdvisory, ImageCheck};
 
     fn change(package: &str, check: ImageCheck) -> crate::Change {
@@ -492,6 +493,7 @@ mod image_tests {
             release_notes: true,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: false,
             advisories: Vec::new(),
             image: Some(Box::new(check)),
             via: Vec::new(),
@@ -505,13 +507,23 @@ mod image_tests {
         }
     }
 
-    /// An image section past its budget stays within `IMAGE_CAP`, its table
-    /// within `IMAGE_TABLE_CAP`, and a full table still leaves the lines
-    /// after it their room. The warning callout stays whole, the headline
-    /// ends on a block break so the update table starts its own block, the
-    /// collapsed table is closed, and the whole body fits.
     #[test]
-    fn an_oversized_image_section_keeps_its_limits() {
+    fn routine_image_fixes_stay_in_the_details_without_a_headline() {
+        let mut rebuild = change("base", state("checked"));
+        let record = serde_json::json!({
+            "id": "GO-2026-0001", "url": "https://osv.dev/vulnerability/GO-2026-0001",
+            "severity": "moderate"
+        });
+        rebuild
+            .advisories
+            .push(serde_json::from_value(record).unwrap());
+        let (head, details) = security_section(&[rebuild]);
+        assert!(head.is_empty());
+        assert!(details.contains("GO-2026-0001"));
+    }
+
+    #[test]
+    fn image_fixes_share_the_advisory_budget_even_when_repeated() {
         let mut check = state("checked");
         check.fixed = (0..400)
             .map(|n| ImageAdvisory {
@@ -523,8 +535,8 @@ mod image_tests {
             })
             .collect();
         let mut fixing = change("debian", check);
-        // Every even advisory has a record and gets a row; the odd ones are
-        // listed by id.
+        fixing.security = true;
+        // Only even IDs have confirmed records.
         fixing.advisories = (0..400)
             .step_by(2)
             .map(|n| {
@@ -535,129 +547,25 @@ mod image_tests {
                 .unwrap()
             })
             .collect();
-        // Enough images without an SBOM that their warnings overflow too.
-        let mut changes = vec![fixing];
-        changes.extend((0..80).map(|n| change(&format!("image-{n}"), state("no-sbom"))));
-        let (head, details) = image_section(&changes);
-        assert!(head.len() + details.len() <= IMAGE_CAP);
-        assert!(head.ends_with("\n\n"), "{:?}", &head[head.len() - 200..]);
-        assert!(head.contains(IMAGE_WARNING), "{head}");
-        assert!(details.ends_with("</details>\n"), "{details}");
-        let table = details.find("| Advisory |").unwrap();
-        let listed = details.find("\nAnd 200 more listed by OSV: ").unwrap();
-        assert!(listed - table <= IMAGE_TABLE_CAP, "{}", listed - table);
-        assert!(listed - table > IMAGE_TABLE_CAP - 300, "{}", listed - table);
-        // The listed line is whole, and the warnings start but are cut.
-        assert!(details.contains(" not listed here.\n"), "{details}");
-        assert!(head.matches("publishes no SBOM").count() < 80, "{head}");
-        // In the whole body the update table opens a block of its own.
+        let changes = vec![fixing.clone(), fixing];
+        let (head, details) = security_section(&changes);
+        assert!(head.len() + details.len() <= ADVISORY_CAP);
+        assert_eq!(details.matches("[DSA-0]").count(), 1);
+        assert!(!details.contains("[DSA-1]"));
+        assert!(details.ends_with("</details>\n"));
         let permits = std::collections::BTreeMap::new();
         let plan = super::update_plan("patchula/debian-1.x", changes);
-        let (intent, _) = super::bodies(&permits).intent(&plan);
-        assert!(
-            intent.contains("\n\n| Package | Change | Type | File |\n"),
-            "{intent}"
-        );
         let body = super::bodies(&permits).draft(&plan).finish();
-        assert!(body.len() <= BODY_LIMIT, "{}", body.len());
+        assert!(body.len() <= BODY_LIMIT);
     }
 
-    /// Only advisories with a record get a row, most severe first; the rest
-    /// are counted by id.
     #[test]
-    fn only_advisories_with_a_record_get_a_row_and_the_rest_are_counted_ids() {
-        let advisory = |id: &str, severity: &str| -> patchula_report::Advisory {
-            serde_json::from_value(serde_json::json!({
-                "id": id, "severity": severity, "url": format!("https://osv.dev/vulnerability/{id}")
-            }))
-            .unwrap()
-        };
-        let mut check = state("checked");
-        check.fixed = (1..=8)
-            .map(|n| ImageAdvisory {
-                id: format!("DEBIAN-CVE-2025-{n}"),
-                package: "openssl".into(),
-                old: "3.0.1".into(),
-                new: Some("3.0.2".into()),
-                platforms: vec!["linux/amd64".into()],
-            })
-            .collect();
-        let mut fixing = change("debian", check);
-        fixing.advisories = (4..=8)
-            .map(|n| advisory(&format!("DEBIAN-CVE-2025-{n}"), "high"))
-            .collect();
-        let (_, details) = image_section(&[fixing]);
-        assert_eq!(details.matches(" | openssl | ").count(), 5, "{details}");
-        assert!(
-            details.find("[DEBIAN-CVE-2025-8]").unwrap()
-                < details.find("[DEBIAN-CVE-2025-4]").unwrap(),
-            "{details}"
-        );
-        assert!(
-            details.contains("\nAnd 3 more listed by OSV: "),
-            "{details}"
-        );
-    }
-
-    /// A rebuild with no verified record claims no fix.
-    #[test]
-    fn a_rebuild_without_a_verified_record_claims_no_fix() {
+    fn introductions_are_independent_of_confirmed_fixes() {
         let mut check = state("checked");
         check.introduced = vec!["USN-9-1".into()];
-        let (head, details) = image_section(&[change("debian", check)]);
-        assert!(
-            !head.contains("[!IMPORTANT]") && details.is_empty(),
-            "{head}"
-        );
-        // What the rebuild brings in is still named.
-        assert!(
-            head.contains("[USN-9-1](https://osv.dev/vulnerability/USN-9-1)"),
-            "{head}"
-        );
-        let mut check = state("checked");
-        check.fixed = vec![ImageAdvisory {
-            id: "DSA-7".into(),
-            package: "openssl".into(),
-            old: "3.0.1".into(),
-            new: Some("3.0.2".into()),
-            platforms: vec!["linux/amd64".into()],
-        }];
-        let (head, details) = image_section(&[change("debian", check)]);
-        assert!(
-            !head.contains("[!IMPORTANT]") && details.is_empty(),
-            "{head}"
-        );
-        // The advisory OSV lists is still named.
-        assert!(
-            head.contains("[DSA-7](https://osv.dev/vulnerability/DSA-7)"),
-            "{head}"
-        );
-    }
-
-    #[test]
-    fn a_generator_name_cannot_close_its_code_span() {
-        let mut ko = state("sbom-without-os");
-        ko.detail = Some("ko`\n> [!NOTE] `x".into());
-        let (head, _) = image_section(&[change("ghcr.io/acme/api", ko)]);
-        assert!(head.contains("``ko` > [!NOTE] `x``"), "{head}");
-    }
-
-    /// Warnings share one callout, and a silenced image is left off.
-    #[test]
-    fn silenced_warnings_are_left_off() {
-        let mut silenced = state("no-sbom");
-        silenced.silenced = Some("scanned in CI".into());
-        let (head, _) = image_section(&[
-            change("quay.io/argoproj/argocd", state("no-sbom")),
-            change("ghcr.io/acme/internal", silenced),
-            change("quay.io/old", state("previous-unavailable")),
-        ]);
-        assert_eq!(head.matches("[!WARNING]").count(), 1, "{head}");
-        assert!(
-            head.contains("argocd") && head.contains("quay.io/old"),
-            "{head}"
-        );
-        assert!(!head.contains("internal"), "{head}");
+        let changes = [change("debian", check)];
+        assert!(security_section(&changes).0.is_empty());
+        assert!(image_section(&changes).contains("USN-9-1"));
     }
 }
 

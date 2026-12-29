@@ -378,8 +378,13 @@ fn simulated_image(
     let packages: Vec<_> = sources
         .iter()
         .map(|(name, version)| {
+            let purl = if name.starts_with("pkg:") {
+                format!("{name}@{version}")
+            } else {
+                format!("pkg:deb/debian/{name}@{version}?os_name=debian&os_version=12")
+            };
             serde_json::json!({"name": name, "externalRefs": [{"referenceType": "purl",
-                "referenceLocator": format!("pkg:deb/debian/{name}@{version}?os_name=debian&os_version=12")}]})
+                "referenceLocator": purl}]})
         })
         .collect();
     let spdx = serde_json::json!({
@@ -449,10 +454,18 @@ async fn only_an_osv_match_marks_an_image_rebuild_as_a_security_fix() {
         "org.opencontainers.image.title": "security release"
     });
     let none = serde_json::json!({});
-    let (fixed_old, mut images) =
-        simulated_image("spec/fixed", "arm64", &[("openssl", "1")], none.clone());
-    let (fixed_new, more) =
-        simulated_image("spec/fixed", "arm64", &[("openssl", "2")], none.clone());
+    let (fixed_old, mut images) = simulated_image(
+        "spec/fixed",
+        "arm64",
+        &[("openssl", "1"), ("pkg:golang/example.com/Lib", "v1.0.0")],
+        none.clone(),
+    );
+    let (fixed_new, more) = simulated_image(
+        "spec/fixed",
+        "arm64",
+        &[("openssl", "2"), ("pkg:golang/example.com/Lib", "v2.0.0")],
+        none.clone(),
+    );
     images.extend(more);
     let (claims_old, more) = simulated_image("spec/claims", "amd64", &[("zlib", "1")], none);
     images.extend(more);
@@ -527,11 +540,21 @@ async fn only_an_osv_match_marks_an_image_rebuild_as_a_security_fix() {
         "https://api.osv.dev/v1/querybatch",
         &[("accept", "application/json"), ("content-type", "application/json")],
         Body::Json(json!({"queries":[
-            query("openssl", "1"), query("openssl", "2"), query("zlib", "1"), query("zlib", "2")
+            query("openssl", "1"), query("openssl", "2"), query("zlib", "1"), query("zlib", "2"),
+            {"package":{"ecosystem":"Go","name":"example.com/Lib"},"version":"1.0.0"},
+            {"package":{"ecosystem":"Go","name":"example.com/Lib"},"version":"2.0.0"}
         ]})),
         200,
-        json!({"results":[{"vulns":[{"id":"DSA-5999-1","modified":"2026-10-01T00:00:00Z"}]},{},{},{}]}),
+        json!({"results":[{"vulns":[{"id":"DSA-5999-1","modified":"2026-10-01T00:00:00Z"}]},{},{},{},
+            {"vulns":[{"id":"GO-2026-0001","modified":"2026-10-01T00:00:00Z"}]},{}]}),
         None,
+    ));
+    interactions.push(osv_record(
+        "GO-2026-0001",
+        json!({"id":"GO-2026-0001","modified":"2026-10-01T00:00:00Z",
+            "database_specific":{"severity":"HIGH"},
+            "affected":[{"package":{"ecosystem":"Go","name":"example.com/Lib"},
+            "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]}]}),
     ));
     interactions.push(osv_record(
         "DSA-5999-1",
@@ -579,7 +602,7 @@ async fn only_an_osv_match_marks_an_image_rebuild_as_a_security_fix() {
     let fixed = dep("registry.example/spec/fixed");
     let update = &fixed.updates[0];
     assert_eq!(update.new_digest.as_deref(), Some(fixed_new.as_str()));
-    assert_eq!(update.fixes, ["DSA-5999-1"]);
+    assert_eq!(update.fixes, ["DSA-5999-1", "GO-2026-0001"]);
     let policy = update.policy.as_ref().unwrap();
     assert!(policy.labels.contains(&"security".to_owned()));
     assert_eq!(policy.wait_hours, 0);
@@ -589,8 +612,10 @@ async fn only_an_osv_match_marks_an_image_rebuild_as_a_security_fix() {
     assert_eq!(check.fixed[0].package, "openssl");
     assert_eq!(check.fixed[0].new.as_deref(), Some("2"));
     let advisories = &fixed.metadata.as_ref().unwrap().advisories;
-    assert_eq!(advisories.len(), 1);
-    assert_eq!(advisories[0].aliases, ["CVE-2026-0001"]);
+    assert_eq!(advisories.len(), 2);
+    assert!(advisories.iter().any(|a| a.aliases == ["CVE-2026-0001"]));
+    assert_eq!(check.fixed[1].package, "Go:example.com/Lib");
+    assert_eq!(check.fixed[1].new.as_deref(), Some("2.0.0"));
     let claims = dep("registry.example/spec/claims");
     let update = &claims.updates[0];
     assert_eq!(update.new_digest.as_deref(), Some(claims_new.as_str()));
@@ -625,7 +650,7 @@ async fn rebuild_with_many_advisories(
     let (new, more) = simulated_image("spec/many", "amd64", &[("openssl", "2")], none);
     images.extend(more);
     let dockerfile = format!("FROM registry.example/spec/many:1.0@{old}\n");
-    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"dockerfile\" }\nsecurity { imagePlatforms = new Listing { \"linux/amd64\" } }\n";
+    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"dockerfile\" }\ndefaults { group = \"base-images\" }\nsecurity { imagePlatforms = new Listing { \"linux/amd64\" } }\n";
     let mut interactions = vec![exchange(
         "POST",
         "https://api.github.com/graphql",
@@ -708,6 +733,15 @@ async fn rebuild_with_many_advisories(
     for id in read {
         let mut record = json!({"id":id,"modified":"2026-10-01T00:00:00Z","summary":format!("{id} summary"),
             "affected":[{"package":{"ecosystem":"Debian:12","name":"openssl"}}]});
+        let severity = match *id {
+            "DSA-6000-1" => Some("CRITICAL"),
+            "DEBIAN-CVE-2025-3" => Some("MODERATE"),
+            "DEBIAN-CVE-2025-2" => Some("LOW"),
+            _ => None,
+        };
+        if let Some(severity) = severity {
+            record["database_specific"] = json!({"severity":severity});
+        }
         if withdrawn.contains(id) {
             record["withdrawn"] = json!("2026-10-02T00:00:00Z");
         }
@@ -750,17 +784,18 @@ const INTRODUCED_READ: [&str; 5] = [
     "DEBIAN-CVE-2026-3",
 ];
 
-/// Which advisories a rebuild leaves behind comes from OSV's batch answer; only
-/// the five most severe it fixes, and the five most severe it brings in, are
-/// read in full, and a withdrawn record takes its ID out.
+/// Every fix must have an active record. Only introduced details are sampled.
 #[tokio::test]
-async fn an_image_rebuild_reads_only_the_most_severe_records() {
+async fn an_image_rebuild_verifies_every_fix_and_samples_introductions() {
     let read: Vec<&str> = [
         "DSA-6000-1",
         "DEBIAN-CVE-2025-7",
         "DEBIAN-CVE-2025-6",
         "DEBIAN-CVE-2025-5",
         "DEBIAN-CVE-2025-4",
+        "DEBIAN-CVE-2025-3",
+        "DEBIAN-CVE-2025-2",
+        "DEBIAN-CVE-2025-1",
     ]
     .into_iter()
     .chain(INTRODUCED_READ)
@@ -768,6 +803,16 @@ async fn an_image_rebuild_reads_only_the_most_severe_records() {
     let dep = rebuild_with_many_advisories(&["DEBIAN-CVE-2025-4"], &read).await;
     let update = &dep.updates[0];
     assert_eq!(update.fixes.len(), 7, "{:?}", update.fixes);
+    assert!(update.group.is_none());
+    assert!(
+        update
+            .policy
+            .as_ref()
+            .unwrap()
+            .labels
+            .iter()
+            .any(|l| l == "security")
+    );
     assert!(!update.fixes.contains(&"DEBIAN-CVE-2025-4".to_owned()));
     let check = update.image.as_ref().unwrap();
     assert_eq!(check.fixed.len(), 7);
@@ -779,7 +824,7 @@ async fn an_image_rebuild_reads_only_the_most_severe_records() {
         .iter()
         .map(|a| a.id.as_str())
         .collect();
-    assert_eq!(shown.len(), 4, "{shown:?}");
+    assert_eq!(shown.len(), 7, "{shown:?}");
     assert!(shown.iter().all(|id| read.contains(id)), "{shown:?}");
     assert_eq!(
         check.introduced[..2],
@@ -789,10 +834,10 @@ async fn an_image_rebuild_reads_only_the_most_severe_records() {
     assert_eq!(check.introduced_details.len(), 5);
 }
 
-/// When every fix read is withdrawn, the next are read in rank order until
-/// one isn't.
+/// Withdrawing the critical record leaves moderate, low and unrated
+/// fixes visible while keeping the rebuild in its ordinary group.
 #[tokio::test]
-async fn withdrawn_fixes_make_the_count_read_on_until_one_holds() {
+async fn routine_fixes_survive_without_priority_after_a_critical_withdrawal() {
     let first = [
         "DSA-6000-1",
         "DEBIAN-CVE-2025-7",
@@ -811,23 +856,35 @@ async fn withdrawn_fixes_make_the_count_read_on_until_one_holds() {
         .collect();
     let dep = rebuild_with_many_advisories(&first, &read).await;
     let update = &dep.updates[0];
-    assert_eq!(
-        update.fixes,
-        [
-            "DEBIAN-CVE-2025-1",
-            "DEBIAN-CVE-2025-2",
-            "DEBIAN-CVE-2025-3"
-        ]
-    );
+    assert!(update.fixes.is_empty());
+    assert_eq!(update.group.as_deref(), Some("base-images"));
     assert!(
-        update
+        !update
             .policy
             .as_ref()
             .unwrap()
             .labels
-            .contains(&"security".to_owned())
+            .iter()
+            .any(|l| l == "security")
     );
-    assert_eq!(dep.metadata.as_ref().unwrap().advisories.len(), 3);
+    let advisories = &dep.metadata.as_ref().unwrap().advisories;
+    assert_eq!(advisories.len(), 3);
+    assert_eq!(update.image.as_ref().unwrap().fixed.len(), 3);
+    assert!(advisories.iter().all(|a| update.fixes_advisory(a)));
+    assert_eq!(
+        advisories
+            .iter()
+            .map(|a| (a.id.as_str(), a.severity))
+            .collect::<Vec<_>>(),
+        [
+            ("DEBIAN-CVE-2025-1", None),
+            ("DEBIAN-CVE-2025-2", Some(patchula_words::Severity::Low)),
+            (
+                "DEBIAN-CVE-2025-3",
+                Some(patchula_words::Severity::Moderate)
+            )
+        ]
+    );
 }
 
 /// A rebuild whose every fix turns out withdrawn is no security fix.
@@ -1115,4 +1172,356 @@ async fn a_failed_manifest_read_is_a_lookup_failure() {
         messages.iter().any(|m| m.starts_with("digest of 1.1:")),
         "{messages:?}"
     );
+}
+
+/// Everything [`source_repository`] serves for one pinned `1.0.0` image with
+/// a `1.1.0` tag, whose config names `github.com/spec/source`.
+fn labelled_image(extra: Vec<Interaction>) -> Vec<Interaction> {
+    image_with_rules(extra, "security { images = false }")
+}
+fn image_with_rules(extra: Vec<Interaction>, rules: &str) -> Vec<Interaction> {
+    let (old, new) = (digest('a'), digest('b'));
+    let mut interactions = tagged_image(rules, &old, &new);
+    interactions.extend(source_label(&old));
+    interactions.extend(extra);
+    interactions
+}
+
+const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+fn source_label(child: &str) -> [Interaction; 2] {
+    let blob = digest('c');
+    [
+        raw(
+            &format!("https://registry.example/v2/spec/app/manifests/{child}"),
+            MANIFESTS,
+            Body::Json(json!({"config":{"digest":blob}})),
+        ),
+        raw(
+            &format!("https://registry.example/v2/spec/app/blobs/{blob}"),
+            "application/json",
+            Body::Json(json!({"config":{"Labels":{
+                "org.opencontainers.image.source":"https://github.com/spec/source"
+            }}})),
+        ),
+    ]
+}
+
+fn tagged_image(rules: &str, old: &str, new: &str) -> Vec<Interaction> {
+    let dockerfile = format!("FROM registry.example/spec/app:1.0.0@{old}\n");
+    let config = format!(
+        "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing {{ \"dockerfile\" }}\n{rules}\n"
+    );
+    let config = config.as_str();
+    let mut interactions = vec![
+        exchange(
+            "POST",
+            "https://api.github.com/graphql",
+            &[GITHUB[0], GITHUB[1], ("content-type", "application/json")],
+            Body::Json(
+                json!({"query":patchula_engine::REPOSITORY_HEAD_QUERY,"variables":{"owner":"demo","name":"app"}}),
+            ),
+            200,
+            json!({"data":{"repository":{"isPrivate":false,"defaultBranchRef":{"name":"main","target":{"__typename":"Commit","oid":"head","tree":{"oid":"tree"}}}}}}),
+            None,
+        ),
+        github(
+            "repos/demo/app/git/trees/tree?recursive=1",
+            json!({"truncated":false,"tree":[
+                {"path":"patchula.pkl","type":"blob","mode":"100644","sha":"config"},
+                {"path":"Dockerfile","type":"blob","mode":"100644","sha":"dockerfile"}
+            ]}),
+            200,
+            "tree",
+            false,
+        ),
+    ];
+    for (sha, text) in [("config", config), ("dockerfile", dockerfile.as_str())] {
+        interactions.push(github(
+            &format!("repos/demo/app/git/blobs/{sha}"),
+            json!({"encoding":"base64","content":STANDARD.encode(text)}),
+            200,
+            sha,
+            false,
+        ));
+    }
+    interactions.push(exchange(
+        "GET",
+        "https://registry.example/v2/spec/app/tags/list?n=1000",
+        &[("accept", "application/json")],
+        Body::Text(String::new()),
+        200,
+        json!({"tags":["1.0.0","1.1.0"]}),
+        None,
+    ));
+    for (tag, digest) in [("1.0.0", old), ("1.1.0", new)] {
+        let mut head = exchange(
+            "HEAD",
+            &format!("https://registry.example/v2/spec/app/manifests/{tag}"),
+            &[("accept", MANIFESTS)],
+            Body::Text(String::new()),
+            200,
+            Value::Null,
+            None,
+        );
+        head.response.body = Body::Text(String::new());
+        head.response
+            .headers
+            .insert("docker-content-digest".into(), vec![digest.to_owned()]);
+        interactions.push(head);
+    }
+    interactions
+}
+fn digest(hex: char) -> String {
+    format!("sha256:{}", hex.to_string().repeat(64))
+}
+fn published(status: u16, advisories: Value) -> Interaction {
+    exchange(
+        "GET",
+        "https://api.github.com/repos/spec/source/security-advisories?per_page=100&state=published",
+        GITHUB,
+        Body::Text(String::new()),
+        status,
+        advisories,
+        None,
+    )
+}
+fn repository_advisory(id: &str, affected: &str, patched: &str) -> Value {
+    json!({"ghsa_id":id,"cve_id":null,"updated_at":"2026-10-01T00:00:00Z",
+        "summary":"A flaw in the app","severity":"medium",
+        "vulnerabilities":[{"package":{"ecosystem":"other","name":"app"},
+            "vulnerable_version_range":affected,"patched_versions":patched}]})
+}
+/// Looks `demo/app` up over `interactions`, returning its report and the
+/// engine that read it.
+async fn source_repository(
+    dir: &tempfile::TempDir,
+    interactions: Vec<Interaction>,
+) -> (patchula_report::Repository, Engine, Arc<Replay>) {
+    let path = dir.path().join("spec.json");
+    let cassette = Cassette {
+        schema_version: 1,
+        provenance: "Simulated from the GitHub and OCI distribution API documentation".into(),
+        interactions,
+    };
+    patchula_testkit::save(&path, &cassette, &Default::default()).unwrap();
+    let replay = Arc::new(Replay::open(&path, Default::default()).unwrap());
+    let cache = Cache::open(dir.path().join("cache.sqlite"), Default::default())
+        .await
+        .unwrap();
+    let engine = Engine::with_transport("offline", cache, 4, replay.clone())
+        .unwrap()
+        .with_versions_host(false)
+        .with_advisories();
+    let mut report = engine
+        .lookup_at(
+            Options {
+                repositories: vec!["demo/app".into()],
+                ..Options::default()
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    (report.repositories.remove(0), engine, replay)
+}
+
+/// An advisory only the image's source repository publishes marks the tag
+/// that fixes it. One whose fix the image never shipped, and one whose
+/// versions can't be read, mark nothing. The poller reads the same listing.
+#[tokio::test]
+async fn a_source_repositorys_own_advisory_marks_the_image_update_that_fixes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut advisories = vec![
+        repository_advisory("GHSA-aaaa-aaaa-aaaa", "<= 1.0.0", "1.1.0"),
+        repository_advisory("GHSA-bbbb-bbbb-bbbb", "< 7.2.0", "7.2.0"),
+        repository_advisory("GHSA-cccc-cccc-cccc", "all versions", "1.1.0"),
+    ];
+    let first = published(200, json!(advisories));
+    let unchanged = published(200, json!(advisories));
+    advisories.push(repository_advisory(
+        "GHSA-dddd-dddd-dddd",
+        "< 1.1.0",
+        "1.1.0",
+    ));
+    let changed = published(200, json!(advisories));
+    let (repo, engine, replay) =
+        source_repository(&dir, labelled_image(vec![first, unchanged, changed])).await;
+    assert!(repo.warnings.is_empty(), "{:?}", repo.warnings);
+    let dep = &repo.package_files[0].dependencies[0];
+    let update = dep
+        .updates
+        .iter()
+        .find(|u| u.new_version.as_deref() == Some("1.1.0"))
+        .unwrap_or_else(|| panic!("no update: {dep:?}"));
+    assert_eq!(update.fixes, ["GHSA-aaaa-aaaa-aaaa"]);
+    let policy = update.policy.as_ref().unwrap();
+    assert!(policy.labels.contains(&"security".to_owned()));
+    assert_eq!(policy.wait_hours, 0);
+    let known = &dep.metadata.as_ref().unwrap().advisories;
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].fixed_in.as_deref(), Some("1.1.0"));
+    assert_eq!(known[0].severity, Some(patchula_words::Severity::Moderate));
+    assert_eq!(
+        known[0].url,
+        "https://github.com/spec/source/security/advisories/GHSA-aaaa-aaaa-aaaa"
+    );
+
+    let keys = [r#"["GitHub repository","spec/source",""]"#.to_owned()];
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        match engine
+            .poll_advisories(&keys, false)
+            .await
+            .unwrap()
+            .remove(0)
+        {
+            patchula_cache::watch::Poll::Observed { content } => seen.push(content),
+            _ => panic!("the listing was not read"),
+        }
+    }
+    let listing = |ids: &[&str]| {
+        let rows: Vec<(String, String)> = ids
+            .iter()
+            .map(|id| ((*id).to_owned(), "2026-10-01T00:00:00Z".to_owned()))
+            .collect();
+        patchula_manager::hash_json(&Some(rows)).unwrap()
+    };
+    let ids = [
+        "GHSA-aaaa-aaaa-aaaa",
+        "GHSA-bbbb-bbbb-bbbb",
+        "GHSA-cccc-cccc-cccc",
+        "GHSA-dddd-dddd-dddd",
+    ];
+    assert_eq!(seen, [listing(&ids[..3]), listing(&ids)]);
+    replay.assert_finished().unwrap();
+}
+
+/// A repository this run can't see publishes nothing; any other failure is
+/// a warning on the image, and the update is proposed all the same.
+#[tokio::test]
+async fn unreadable_repository_advisories_are_a_warning_unless_not_found() {
+    for (status, warnings) in [(404, 0), (403, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _, replay) = source_repository(
+            &dir,
+            labelled_image(vec![published(status, json!({"message":"no"}))]),
+        )
+        .await;
+        assert_eq!(repo.status, patchula_report::Status::Complete);
+        assert_eq!(repo.warnings.len(), warnings, "{:?}", repo.warnings);
+        let updates = &repo.package_files[0].dependencies[0].updates;
+        let update = updates
+            .iter()
+            .find(|u| u.new_version.as_deref() == Some("1.1.0"));
+        assert!(update.unwrap().fixes.is_empty());
+        replay.assert_finished().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_security_only_image_still_reads_the_catalog_and_ignores_sibling_products() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sibling = repository_advisory("GHSA-bbbb-bbbb-bbbb", "< 1.1.0", "1.1.0");
+    sibling["vulnerabilities"][0]["package"]["name"] = json!("worker");
+    let mut later = repository_advisory("GHSA-cccc-cccc-cccc", "< 1.1.0", "1.1.0");
+    let mut next = repository_advisory("GHSA-dddd-dddd-dddd", ">= 1.1.0, < 1.1.1", "1.1.1");
+    later["vulnerabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(next["vulnerabilities"][0].take());
+    let advisory = repository_advisory("GHSA-aaaa-aaaa-aaaa", "< 1.1.0", "1.1.0");
+    let mut ambiguous = repository_advisory("GHSA-eeee-eeee-eeee", "< 1.1.0", "1.1.0");
+    let mut unclear = repository_advisory("GHSA-ffff-ffff-ffff", "all versions", "");
+    ambiguous["vulnerabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(unclear["vulnerabilities"][0].take());
+    let extra = vec![published(200, json!([advisory, sibling, later, ambiguous]))];
+    let mut interactions = image_with_rules(
+        extra,
+        "defaults { active = false }\nsecurity { images = false\n apply { active = true } }",
+    );
+    // Digest-only updates are off. Only the proposed tag needs a HEAD.
+    interactions.retain(|i| i.request.method != "HEAD" || !i.request.url.ends_with("/1.0.0"));
+    let (repo, _, replay) = source_repository(&dir, interactions).await;
+    assert!(repo.warnings.is_empty(), "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    assert_eq!(dep.updates.len(), 1, "{dep:?}");
+    assert_eq!(dep.updates[0].new_digest, Some(digest('b')));
+    assert_eq!(dep.updates[0].fixes, ["GHSA-aaaa-aaaa-aaaa"]);
+    assert_eq!(dep.metadata.as_ref().unwrap().advisories.len(), 2);
+    replay.assert_finished().unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_pin_cannot_borrow_the_current_tags_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut interactions = tagged_image("security { images = false }", &digest('a'), &digest('b'));
+    let head = interactions
+        .iter_mut()
+        .find(|i| i.request.url.ends_with("/1.0.0"))
+        .unwrap();
+    head.response
+        .headers
+        .insert("docker-content-digest".into(), vec![digest('d')]);
+    let mut gone = raw(
+        &format!(
+            "https://registry.example/v2/spec/app/manifests/{}",
+            digest('a')
+        ),
+        MANIFESTS,
+        Body::Text(String::new()),
+    );
+    gone.response.status = 404;
+    interactions.push(gone);
+    let (repo, _, replay) = source_repository(&dir, interactions).await;
+    assert_eq!(repo.warnings.len(), 1, "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    assert!(!dep.updates.is_empty());
+    assert!(dep.updates.iter().all(|u| u.fixes.is_empty()));
+    replay.assert_finished().unwrap();
+}
+
+#[tokio::test]
+async fn an_arm_only_pins_sbom_identifies_the_affected_module_before_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = "github.com/spec/source/backend";
+    let purl = format!("pkg:golang/{module}");
+    let image = |version| simulated_image("spec/app", "arm64", &[(&purl, version)], json!({}));
+    let (old, before) = image("v1.0.0");
+    let (new, after) = image("v1.1.0");
+    let mut interactions = tagged_image("", &old, &new);
+    let Body::Text(index) = &before[0].response.body else {
+        unreachable!()
+    };
+    let index: Value = serde_json::from_str(index).unwrap();
+    let child = index["manifests"][0]["digest"].as_str().unwrap();
+    interactions.extend(source_label(child));
+    interactions.extend(before);
+    interactions.extend(after);
+    let mut advisory = repository_advisory("GHSA-aaaa-aaaa-aaaa", "< 1.1.0", "1.1.0");
+    advisory["vulnerabilities"][0]["package"] = json!({"ecosystem":"go","name":module});
+    interactions.push(published(200, json!([advisory])));
+    interactions.push(exchange(
+        "POST",
+        "https://api.osv.dev/v1/querybatch",
+        &[
+            ("accept", "application/json"),
+            ("content-type", "application/json"),
+        ],
+        Body::Json(json!({"queries":[
+            {"package":{"ecosystem":"Go","name":module},"version":"1.0.0"},
+            {"package":{"ecosystem":"Go","name":module},"version":"1.1.0"}
+        ]})),
+        200,
+        json!({"results":[{},{}]}),
+        None,
+    ));
+    let (repo, _, replay) = source_repository(&dir, interactions).await;
+    assert!(repo.warnings.is_empty(), "{repo:?}");
+    let dep = &repo.package_files[0].dependencies[0];
+    let update = &dep.updates[0];
+    assert_eq!(update.fixes, ["GHSA-aaaa-aaaa-aaaa"], "{dep:?}");
+    assert_eq!(update.image.as_ref().unwrap().platforms, ["linux/arm64"]);
+    replay.assert_finished().unwrap();
 }

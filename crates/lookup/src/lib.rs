@@ -3,9 +3,11 @@
 mod advisories;
 mod catalog;
 pub use advisories::{advisory_query, affects, fixes, report_advisories};
+pub use repository_advisories::{image_advisories, image_query};
 pub mod images;
 mod pins;
 mod repository;
+mod repository_advisories;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use patchula_config::{Config, Filter, Policy};
 use patchula_datasource::{Candidates, Catalog, Published, Version};

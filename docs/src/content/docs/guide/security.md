@@ -1,10 +1,11 @@
 ---
 title: "Security advisories"
-description: "How the Count checks dependencies against OSV.dev, marks security updates, and checks container image rebuilds for fixed OS packages."
+description: "How the Count checks dependencies against OSV.dev and container images against their source repositories' advisories, and marks security updates."
 ---
 The Count compares installed versions with advisories from
-[OSV.dev](https://osv.dev). A proposed update that fixes a known
-vulnerability appears as a security update in the report, dashboard and PR.
+[OSV.dev](https://osv.dev) and checks image releases against their publishers'
+GitHub advisories. The Count reports every confirmed fix. The source and
+severity of the finding determine which updates get security priority.
 
 ## What gets checked
 
@@ -25,8 +26,9 @@ The lower bound of a range can differ from the installed version.
 Without a lockfile, a range alone gives no advisory result. Floating action
 tags like `@v4`, other mise tools and Terraform providers are outside these
 checks.
-The Count checks [container images](#container-image-rebuilds) separately
-using the OS packages listed in their SBOMs.
+The Count checks container images separately: against the advisories their
+[source repository](#container-image-releases) publishes, and through the OS
+packages and application libraries listed in their [SBOMs](#container-image-rebuilds).
 
 OSV receives package names and versions in batches. Listings stay fresh for
 `http.advisoryFreshnessSecs` (one hour by default). Set it to `0` to query
@@ -80,6 +82,19 @@ a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).
 To report these vulnerabilities without proposing fixes, select
 `kinds { "transitive" }` and set `apply { active = false }`.
 
+## Which fixes get priority
+
+| What the update fixes | Security priority |
+|---|---|
+| A direct dependency or lockfile-only package | Any severity |
+| The application release named in the image publisher's advisory | Any severity |
+| An OS package or library inside an image, identified through its SBOM | High or critical |
+
+A single qualifying fix puts the update under `security.apply`. If an image
+update fixes only moderate, low or unrated package advisories, it keeps its
+ordinary group, wait, schedule and PR limits. The fixes still appear in the
+PR's collapsed advisory table, on the dashboard and in the report.
+
 ## What a security update looks like
 
 An update fixes an advisory when the current version is affected and the
@@ -93,8 +108,11 @@ advisory whose ranges the Count cannot evaluate is never claimed as fixed.
 - **Labels:** the `security` label joins the update's other labels.
 - **The dashboard** lists every known vulnerability first, with the update that
   fixes it or the release that would.
+- **The CLI and dashboard** identify a same-tag rebuild by its new digest
+  when listing the proposed fix.
 - **The report** lists the advisories affecting each dependency under
-  `metadata.advisories`, and the ones each update fixes under `fixes`. See the
+  `metadata.advisories`. Security updates list their fixes in `fixes`. All
+  image package fixes appear in `image.fixed`, including routine ones. See the
   [report reference](/reference/report/).
 - **The terminal UI** marks security updates in red and names what they fix.
 
@@ -117,28 +135,52 @@ stay unrated.
   terminal shows it as `unknown`, PR tables as `unrated`, and the dashboard and
   report leave it out. It sorts after every rated advisory on the dashboard.
 
-Severity orders the dashboard's vulnerabilities, most severe first, and shows
-in PR tables, the dashboard, the report and the terminal. It doesn't change
-which updates are proposed or labeled `security`.
+Severity orders the dashboard's vulnerabilities, most severe first. Only
+the priority of image package fixes depends on severity.
 
 The terminal lists each advisory once per package and version, with the
 manifests that declare that version (named up to two, counted past that), so
 a crate two workspace members depend on is one line, not two.
 
+## Container image releases
+
+A project that ships only a container image often publishes its advisories on
+its own GitHub repository and nowhere else, so OSV.dev never lists them. When
+an image has a newer tag, the Count reads which repository it is built from
+(its `org.opencontainers.image.source` label, or the project behind a Docker
+Official Image) and checks the tag in use against that repository's published
+advisories. A newer tag that fixes one is a security update like any other.
+
+The Count matches the affected product to the image name or the project's
+Go module. For a Go module below the repository root, the pinned image's
+SBOM must also list that module. If the registry has removed the pinned
+image, the Count never substitutes the source label of a later rebuild.
+A shared repository and release numbers alone do not establish a match.
+
+The tag must name one release. A tag like `3` can move between releases
+when the publisher also tags `3.4.0`. The affected range must include the
+current tag, and the publisher must offer the stated fix for the same image
+variant. Each release line needs an unambiguous affected range and fix.
+For example, `<= 3.4.0` fixed in `3.5.0` says nothing about `3.4.1`.
+The Count skips the advisory if any range for this product is unclear,
+since that range could include the proposed release. These checks also
+run when only `security.apply` enables version updates.
+
+Helm charts and other OCI artifacts are not checked this way. Answers stay
+fresh for `http.advisoryFreshnessSecs`, as OSV's do. A repository the Count
+can't see has no advisories, and any other failure is a warning on the image.
+
 ## Container image rebuilds
 
-A pinned image, such as `FROM debian:bookworm@sha256:…`, gets a new digest when
-its publisher rebuilds it, usually to pick up patched OS packages. OSV.dev has
-no advisories for images themselves, so the Count compares what is inside them:
-he reads the SBOM (software bill of materials) the publisher attached to the old
-digest and to the new one, and asks OSV.dev about the OS packages each lists.
-An advisory OSV reports for the old image and not for the new one is fixed by
-the rebuild.
+The Count reads the SBOM (software bill of materials) the publisher attached
+to each digest and asks OSV.dev about the packages in each image. A fix
+requires an active advisory for the old version that no longer applies in
+the new image.
 
 This runs whenever a pinned digest is replaced: a same-tag digest update, and a
 tag update of a pinned image. A first pin has nothing to compare against.
 
-**Where SBOMs come from.** The Count reads, by digest and without logging in:
+**Where SBOMs come from.** The Count reads by digest from these sources.
 
 - the BuildKit attestation in the image index, which is where Docker official
   images, and most images built with `docker buildx --sbom`, keep theirs;
@@ -160,35 +202,43 @@ with other bytes, Docker Hub is asked. The mirror is never used for an image
 that an operator [registry entry](/guide/private-registries/) covers.
 The Count never downloads image layers.
 
-**What is asked.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
+**OS packages.** Debian, Ubuntu, Alpine, Wolfi and Chainguard packages
 (`deb` and `apk` in the SBOM's package URLs). OSV files Debian and Ubuntu
 advisories under source packages, such as `openssl` for `libssl3`, and Alpine
 and Wolfi advisories under the origin package, so the Count asks about the
 source package each binary package comes from. Docker Scout's SBOMs list source
 packages as entries of their own, syft's name them in an `upstream` qualifier,
 and apko's name them in an `origin` qualifier. When an SBOM gives no source at
-all, packages are asked about under their own names and the PR says so. The
+all, packages are asked about under their own names. The
 kernel source package (`linux`, from `linux-libc-dev`) is left out, because a
 container never runs the image's kernel.
 
-Images built on RPM distributions, such as Red Hat UBI, AlmaLinux, Oracle
-Linux or Amazon Linux, are not checked yet and are listed as not covered.
+The Count does not yet compare RPM packages.
+
+**Application libraries.** The Count reads versioned package URLs for Go,
+npm, Cargo, PyPI, Maven, NuGet, RubyGems and Composer from public image SBOMs.
+This works even when the OS is unknown or the image has no OS packages.
+A library must appear in both inventories under the same ecosystem and name.
+A missing entry alone cannot establish that the publisher removed it.
+A vulnerable copy left in the new image still counts as affected.
+The Count does not send library names from credentialed registries or
+operator mirrors to OSV.dev.
 
 ### Read an image comparison
 
-The PR shows fixed and introduced advisories, package versions and
-platforms. A removed package appears as "removed". The summary prioritizes
-distribution notices such as DSA, DLA or USN over individual CVE tracker
-entries, then newer IDs. This ordering approximates importance because the
-OSV batch result lacks severity.
+The PR lists confirmed fixes together, including the application's own
+advisories, and flags newly introduced advisories. The report keeps the
+package versions, platforms and individual OSV IDs. Coverage gaps appear
+in the report and on the dashboard.
 
-Only a confirmed, active OSV record can qualify a rebuild as a security
-fix. Disabling updates or digests in `security.apply` or excluding the
-tag with `permitted` still allows the comparison to appear.
+Only a confirmed, active high or critical OSV record can give a rebuild
+security priority on its own. Disabling updates or digests in
+`security.apply` or excluding the tag with `permitted` still allows the
+comparison to appear.
 
 | State | Meaning |
 |---|---|
-| `checked` | Both SBOMs read; the PR lists any fixes, or says there are none |
+| `checked` | Both SBOMs read and the OS package lists compared |
 | `partial-sources` | As `checked`, but the SBOM names no source packages |
 | `no-os-packages` | The SBOM comes from Docker Scout, syft or apko and lists no OS packages |
 | `no-sbom` | No SBOM for the old or the new digest (a warning) |
@@ -197,9 +247,9 @@ tag with `permitted` still allows the comparison to appear.
 | `os-not-covered` | The OS is one OSV.dev has no advisories for (a warning) |
 | `unreadable` | A transient failure, such as a registry rate limit; retried next run |
 
-The dashboard lists every pinned image whose current digest is in a warning
-state under "Images the Count can't vouch for", so a gap shows before the first
-rebuild. The update is still proposed either way.
+The dashboard keeps image coverage gaps in a collapsed section under
+"Images the Count can't vouch for". A gap can appear before the first
+rebuild and does not block an update.
 
 SBOMs are per platform. By default the Count compares `linux/amd64` only;
 add `linux/arm64` or any other platform to `security.imagePlatforms` to compare
@@ -211,24 +261,24 @@ index lists instead, on both digests.
 ### Request costs
 
 Each platform adds manifest and SBOM requests on first use. The cache
-retains OS package data by digest. Warm runs refresh stale OSV listings
+retains package data by digest. Warm runs refresh stale OSV listings
 and, after `http.registryFreshnessSecs` (one hour by default), referrer
 listings and attestation tags. Missing digests,
 referrer endpoints and attestation tags are retried after a day.
 
-The Count fetches details for up to five prioritized fixes and five
-introduced advisories. If all the fixes have been withdrawn he continues
-until he confirms one or exhausts the list.
+The Count fetches every potential fix in full to exclude withdrawn records
+and combine aliases. He fetches details for up to five newly introduced
+advisories.
 
 ## Security updates go first
 
-The Count applies `security.apply` after your rules. By default a fix
+The Count applies `security.apply` after your rules. By default a security update
 skips the ordinary release-age wait and schedule windows, leaves its group
 and uses `fix(deps):` in the commit and PR title. The prefix also applies
 to transitive fixes, image rebuilds and branches where only some occurrences
 of a package need the fix.
 
-A new pin that fixes an advisory gets [a branch of its own](/guide/pull-requests/#branch-names),
+A new pin with security priority gets [a branch of its own](/guide/pull-requests/#branch-names),
 so no other pin can hold it back.
 
 Security PRs bypass `prs.concurrent` and `prs.perHour`. The Count refreshes
@@ -256,9 +306,9 @@ permitted release already fixes everything, nothing extra is proposed.
 
 ```pkl
 security {
-  advisories = true    // check dependencies against OSV.dev
-  label = "security"   // added to PRs that fix an advisory; "" adds none
-  apply {              // overrides for updates that fix an advisory
+  advisories = true    // check for known vulnerabilities
+  label = "security"   // added to security PRs, "" adds none
+  apply {              // overrides for updates with security priority
     waitHours = 0
     windows = new Listing {}
     group = ""
@@ -267,14 +317,15 @@ security {
   lowestFix = true     // propose the lowest full fix past permitted and channel
   images = true        // compare pinned images' old and new SBOMs
   imagePlatforms = new Listing { "linux/amd64" }   // add "linux/arm64" to compare it too
-  quietImages = new Mapping {   // image pattern = why its warning is left off PRs
+  quietImages = new Mapping {   // image pattern = reason to silence its dashboard warning
     ["ghcr.io/acme/internal-*"] = "built from our own Wolfi base, scanned in CI"
   }
 }
 ```
 
-`advisories = false` turns the lookup off for a repository, images included, and
-`images = false` turns off only the image comparison. With `images` on,
-`imagePlatforms` must list at least one platform. An image in
-`quietImages`, matched like a dependency pattern, gets no warning on its PRs;
-the dashboard still lists it, under "Silenced", with your reason.
+`advisories = false` turns off all advisory checks for a repository.
+`images = false` turns off SBOM reads. The Count still checks the publisher's
+release advisories, except for nested Go modules that require SBOM evidence.
+With `images` on, `imagePlatforms` must list at least one platform. An image in
+`quietImages`, matched like a dependency pattern, appears under "Silenced"
+on the dashboard with your reason.
