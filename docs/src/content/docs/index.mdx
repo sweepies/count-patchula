@@ -40,7 +40,7 @@ import SpeedBars from "../../components/SpeedBars.astro";
     <LinkButton href="/benchmarks/" variant="minimal" icon="right-arrow">Benchmarks</LinkButton>
   </Card>
   <Card title="Security fixes first" icon="warning">
-    Every dependency with an exact version is checked against OSV.dev. A fix skips the release-age wait, schedule windows and PR limits, and when your rules hold every fix back, the Count proposes the lowest release that fixes the most anyway.
+    The Count checks supported dependencies against OSV.dev and image releases against their publishers' GitHub advisories. For packages inside images, high and critical fixes get priority. Other package fixes stay visible on routine image updates.
 
     <LinkButton href="/guide/security/" variant="minimal" icon="right-arrow">Security advisories</LinkButton>
   </Card>

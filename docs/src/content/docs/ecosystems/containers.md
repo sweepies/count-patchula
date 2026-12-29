@@ -15,6 +15,11 @@ Image updates preserve the tag's [variant](/guide/versioning/#docker-tags).
 Registries give tags no date, so image updates have
 [no release-age wait](/guide/lookup-policy/#releases-without-a-date).
 
+For a tag update, the Count checks the [publisher's GitHub advisories](/guide/security/#container-image-releases).
+When a pinned digest changes, he also compares [OS packages and libraries](/guide/security/#container-image-rebuilds)
+in the two builds' software bills of materials (SBOMs). A missing SBOM
+doesn't block the tag update.
+
 - **Kubernetes** reads workload images. ConfigMaps, Secrets and annotations are ignored.
 - **Kustomize** reads `images` and `helmCharts` transforms. Pinning adds a missing `digest` field beside the tag.
 - **Flux** reads repositories and releases. For an `OCIRepository` the Count updates `spec.ref.digest` or adds it beside `spec.ref.tag` when `imageDigests` is enabled.

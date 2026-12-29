@@ -179,8 +179,8 @@ still fails the run.
 
 The title and commit message use `<commitPrefix> update <dependency> to <version>`
 or `<commitPrefix> pin dependencies`. The defaults are `chore(deps):` for
-ordinary updates and `fix(deps):` for security fixes. The default label
-is `dependencies`.
+ordinary updates and `fix(deps):` for updates with security priority. The
+default label is `dependencies`.
 
 Start with the [tooling warnings](/guide/auto-merge/#tooling-warnings),
 [security summary](/guide/security/) and update table. When the source
@@ -267,12 +267,14 @@ release-age box, once ticked, lasts while that version is held back. A first
 run on a repository with many outdated dependencies opens ten ordinary PRs and
 lists the rest, and later runs open more as slots free up.
 
-A security fix skips the `concurrent` and `perHour` checks: it is opened even
-when ten PRs are open or the hourly cap is reached, so the total can pass 10.
-Skipping the check does not take it out of the count. While it is open it is one
-of the open PRs for `concurrent`, and for the hour after it is created it is one
-of the PRs created in the last hour for `perHour`, even once merged or closed, so
-it can leave less room for the ordinary updates that follow.
+An update with [security priority](/guide/security/#which-fixes-get-priority)
+skips the `concurrent` and `perHour` checks, so the total can pass 10.
+Moderate, low and unrated fixes for packages inside an image do not
+qualify on their own.
+
+A security PR still counts toward `concurrent` while open and toward
+`perHour` for the hour after creation, even if merged or closed in that
+hour. This can leave less room for ordinary updates.
 `security.apply` can still hold a fix by other means, such as `active`,
 `waitHours` or `windows`. `concurrent = null` removes the cap.
 

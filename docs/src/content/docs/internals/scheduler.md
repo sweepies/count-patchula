@@ -1,22 +1,22 @@
 ---
 title: "Poller"
-description: "How the server re-reads watched catalogs and OSV queries once for the fleet, and how runs read them from the store."
+description: "How the server refreshes catalogs, OSV listings and image publishers' advisories for the fleet."
 ---
-`patchula serve` keeps one row per catalog and OSV query any repository's
-answer was computed from (the [watch and input
+`patchula serve` tracks the catalogs, OSV queries and GitHub repository
+advisories each run used (the [watch and input
 rows](/internals/cache/#watch-and-input-rows)). A poller re-reads each row
-once for the whole fleet, at the freshness the Count already promises, and
-writes what it read to the same `catalog` and `osv-listing` state a run
-would. Runs and quiet checks then serve fresh inputs from the store, and read
-through when a row is past its bound or its view lacks the versions a run
-needs. The sweep still runs on
-`sweepCron`; a change the poller finds only updates its row, and nothing is
-woken by it yet. A registry's [publish event](#publish-events) is the
-exception: it runs the repositories that read the package.
+once per scope and writes the same `catalog`, `osv-listing` and
+`repository-advisories` state a run would. Runs and quiet checks reuse
+fresh inputs from the store. They read through when a row is past its bound
+or its view lacks the versions a run needs.
+
+The sweep still runs on `sweepCron`. A poll updates its row without starting
+a run. A registry's [publish event](#publish-events) triggers a run for
+the repositories that read the package.
 
 The CLI and the Action have no poller. They keep the reuse rules in [catalog
-views](/internals/cache/#catalog-views-and-release-age) and the OSV
-listing's freshness window, and write no watch rows.
+views](/internals/cache/#catalog-views-and-release-age) and the
+advisory freshness window, and write no watch rows.
 
 ## What is watched
 
@@ -59,14 +59,13 @@ scope, and re-reads each group:
   way. A row with no stored view to describe is left to the runs.
 - **OSV queries** go out together per group (250 queries a
   `querybatch`), through `advisory_listing`, and store `osv-listing` rows.
-- **Source repositories' advisories** are read one repository at a time from
-  GitHub, by the installation's own engine: their rows are always scoped. The
-  row hashes every published advisory's ID and modification time, so a new or
-  edited one sweeps the repositories that use the image.
+- **Image publishers' advisories** are read from GitHub by the installation's
+  own engine, once per source repository in that scope. The row hashes every
+  published advisory's ID and modification time. A change invalidates the
+  previous answer for the next sweep.
 
-Both read through the HTTP cache revalidating, as a manual retry does: the
-poller is what keeps rows fresh now, so a freshness floor never answers it,
-though a `304` still saves the body.
+The poller revalidates through the HTTP cache like a manual retry. A
+freshness floor never answers a poll, though a `304` still saves the body.
 
 A success replaces the row's `content` (a hash of the answer, the same hash
 a run's input records), sets `observed_at` to now and `changed_at` when the

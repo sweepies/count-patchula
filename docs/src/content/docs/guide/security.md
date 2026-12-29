@@ -26,9 +26,10 @@ The lower bound of a range can differ from the installed version.
 Without a lockfile, a range alone gives no advisory result. Floating action
 tags like `@v4`, other mise tools and Terraform providers are outside these
 checks.
-The Count checks container images separately: against the advisories their
-[source repository](#container-image-releases) publishes, and through the OS
-packages and application libraries listed in their [SBOMs](#container-image-rebuilds).
+
+For container images the Count checks [release advisories](#container-image-releases)
+from the source repository. For pinned images he also compares the OS packages
+and libraries in the builds' [software bills of materials](#container-image-rebuilds) (SBOMs).
 
 OSV receives package names and versions in batches. Listings stay fresh for
 `http.advisoryFreshnessSecs` (one hour by default). Set it to `0` to query
@@ -95,17 +96,20 @@ update fixes only moderate, low or unrated package advisories, it keeps its
 ordinary group, wait, schedule and PR limits. The fixes still appear in the
 PR's collapsed advisory table, on the dashboard and in the report.
 
+For example, a moderate advisory for the application can move a tag update
+ahead of the queue. A moderate fix in a bundled library alone leaves that
+update in the queue. See [how to check an image PR's priority](/troubleshooting/pull-requests/#an-image-pr-looks-routine-despite-a-security-fix).
+
 ## What a security update looks like
 
 An update fixes an advisory when the current version is affected and the
 target is not, judged from the advisory's affected ranges for that package. An
 advisory whose ranges the Count cannot evaluate is never claimed as fixed.
 
-- **Pull requests** open with one line counting the vulnerabilities they fix
-  and their severities; a collapsed table below the update table lists each
-  advisory, most severe first, with its CVE IDs, severity, the version that
-  fixes it and its summary. The commit message ends in `[security]`.
-- **Labels:** the `security` label joins the update's other labels.
+- **Security PRs** open with a count of the vulnerabilities they fix and
+  their severities. The collapsed table lists advisories by severity, with
+  CVE IDs, summaries and fixed versions where available. The commit message
+  ends in `[security]`. By default the PR also gets the `security` label.
 - **The dashboard** lists every known vulnerability first, with the update that
   fixes it or the release that would.
 - **The CLI and dashboard** identify a same-tag rebuild by its new digest
@@ -118,13 +122,10 @@ advisory whose ranges the Count cannot evaluate is never claimed as fixed.
 
 ### Severity
 
-An advisory's severity is low, moderate, high or critical. The advisory
-database's own rating comes first: the rating GitHub's advisories carry, or a
-rating word such as Ubuntu's `medium` that a record lists beside its CVSS
-vectors. A record without one is rated from its CVSS vector, with the standard
-CVSS bands: low 0.1–3.9, moderate 4.0–6.9, high 7.0–8.9 and critical 9.0–10.0.
-RustSec and many PyPA, Debian and Alpine records carry a vector; Go records
-stay unrated.
+The Count uses the advisory database's rating first. For example, he
+reports Ubuntu's `medium` as moderate. If an OSV record has no rating, he
+uses its CVSS vector. The score bands are low (0.1–3.9), moderate (4.0–6.9),
+high (7.0–8.9) and critical (9.0–10.0).
 
 - A record with vectors of several CVSS versions is scored by the newest:
   4.0, then 3.1 or 3.0, then 2.0.
@@ -144,12 +145,13 @@ a crate two workspace members depend on is one line, not two.
 
 ## Container image releases
 
-A project that ships only a container image often publishes its advisories on
-its own GitHub repository and nowhere else, so OSV.dev never lists them. When
-an image has a newer tag, the Count reads which repository it is built from
-(its `org.opencontainers.image.source` label, or the project behind a Docker
-Official Image) and checks the tag in use against that repository's published
-advisories. A newer tag that fixes one is a security update like any other.
+An application fix can appear in the publisher's GitHub advisories even
+when OSV.dev has no record for the image. For the `docker` source with
+Docker versioning, the Count looks for a newer tag of the same variant.
+He identifies the GitHub repository from the current image's
+`org.opencontainers.image.source` label or annotation, or from the project
+behind a Docker Official Image. He then checks the tag in use against that
+repository's published advisories. This check also works without a digest pin.
 
 The Count matches the affected product to the image name or the project's
 Go module. For a Go module below the repository root, the pinned image's
@@ -167,18 +169,21 @@ since that range could include the proposed release. These checks also
 run when only `security.apply` enables version updates.
 
 Helm charts and other OCI artifacts are not checked this way. Answers stay
-fresh for `http.advisoryFreshnessSecs`, as OSV's do. A repository the Count
-can't see has no advisories, and any other failure is a warning on the image.
+fresh for `http.advisoryFreshnessSecs`, as OSV's do. If GitHub returns
+`404`, the Count has no advisory results for that repository. Other lookup
+failures produce a warning on the image.
 
 ## Container image rebuilds
 
-The Count reads the SBOM (software bill of materials) the publisher attached
-to each digest and asks OSV.dev about the packages in each image. A fix
+The Count reads the SBOM the publisher attached to each digest and asks
+OSV.dev about the packages in each image. A fix
 requires an active advisory for the old version that no longer applies in
 the new image.
 
-This runs whenever a pinned digest is replaced: a same-tag digest update, and a
-tag update of a pinned image. A first pin has nothing to compare against.
+The Count compares digests for proposed updates, whether the tag stays the
+same or changes. A first pin has no previous digest to compare. A package
+fix found through an SBOM can give a proposed update priority, but cannot
+create a proposal for a version your rules already excluded.
 
 **Where SBOMs come from.** The Count reads by digest from these sources.
 
@@ -227,9 +232,9 @@ operator mirrors to OSV.dev.
 ### Read an image comparison
 
 The PR lists confirmed fixes together, including the application's own
-advisories, and flags newly introduced advisories. The report keeps the
-package versions, platforms and individual OSV IDs. Coverage gaps appear
-in the report and on the dashboard.
+advisories, and flags newly introduced advisories. The Count combines
+duplicate records before counting fixes. The report keeps package versions,
+platforms and individual OSV IDs in `image.fixed`.
 
 Only a confirmed, active high or critical OSV record can give a rebuild
 security priority on its own. Disabling updates or digests in
@@ -248,13 +253,15 @@ comparison to appear.
 | `unreadable` | A transient failure, such as a registry rate limit; retried next run |
 
 The dashboard keeps image coverage gaps in a collapsed section under
-"Images the Count can't vouch for". A gap can appear before the first
-rebuild and does not block an update.
+"Images the Count can't vouch for". Each pin gets one reason, even when
+the old digest is unavailable and the package list is missing. A gap can
+appear before the first rebuild and does not block an update.
 
 SBOMs are per platform. By default the Count compares `linux/amd64` only;
 add `linux/arm64` or any other platform to `security.imagePlatforms` to compare
 it too, where both digests have it. With several platforms the state is the
-worst of them, and a fix on any counts. An image with none of the listed
+worst of them. A fix on one platform counts unless the comparison is
+`unreadable`. An image with none of the listed
 platforms, such as an arm64-only build, is compared on the first platform its
 index lists instead, on both digests.
 

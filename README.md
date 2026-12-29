@@ -63,9 +63,10 @@ method, coverage and notes.
 - **Careful defaults** — Exact pins or locked ranges, digest-pinned actions and
   container images, a 24-hour release-age wait, verified GitHub-signed commits,
   and auto-merge off by default (beyond reference data such as CA bundles).
-- **Security fixes first** — Exact-version dependencies in covered ecosystems
-  are checked against [OSV.dev](https://osv.dev); fixes skip release-age waits,
-  schedule windows and PR limits.
+- **Security fixes first** — The Count checks supported dependencies against
+  [OSV.dev](https://osv.dev) and image releases against their publishers'
+  GitHub advisories. For packages inside images, high and critical fixes get
+  [security priority](https://count-patchula.sweepy.dev/guide/security/#which-fixes-get-priority).
 - **Dashboard & batching** — A [dependency
   dashboard](https://count-patchula.sweepy.dev/guide/dashboard/), schedule
   windows, PR limits, grouping, auto-merge behind check gates, and a
@@ -142,7 +143,7 @@ Cargo cache. Tests never touch the network: they replay HTTP fixtures the Count
 recorded himself. Tools only the tests need, like the lockfile engines, are
 task-scoped, so a plain `mise install` does not fetch them.
 
-Count Patchula is an independent project under the MIT licence.
+Count Patchula is an independent project under the MIT license.
 
 ## Thanks
 

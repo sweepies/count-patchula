@@ -224,12 +224,12 @@ class Extractor {
 }
 
 class PullRequests {
-  /// Open PRs at once. Updates past the limit wait for a PR to close; the
-  /// dashboard lists them. Security fixes never wait. Null means unlimited;
-  /// positive integers set a limit. Zero is invalid.
+  /// Open PRs at once. Updates past the limit wait on the dashboard for a
+  /// PR to close. PRs with security priority bypass the limit but count
+  /// toward it. Null means unlimited. Zero is invalid.
   concurrent: Int? = 10
-  /// New PRs per hour. Null, the default, means unlimited; security fixes
-  /// never wait.
+  /// New PRs per hour. Null, the default, means unlimited. PRs with
+  /// security priority bypass the limit but count toward it.
   perHour: Int? = null
   /// Keep one Dependency Dashboard issue per repository. `false` turns it off
   /// and closes the issue.
@@ -259,8 +259,8 @@ class Gitlab {
 
 /// Known vulnerabilities from OSV.dev and image publishers' advisories.
 class Security {
-  /// Check each dependency's current version against OSV.dev, and mark updates
-  /// that leave an advisory behind. Only package names and versions are sent.
+  /// Check supported package versions against OSV.dev and image releases
+  /// against their publishers' GitHub advisories.
   advisories: Boolean = true
   /// Added to PRs that receive security priority. Empty adds none.
   label: String = "security"

@@ -569,12 +569,12 @@ The server records what each repository's answer was computed from, in two
 tables (migration 021, which rebuilt 020's with the poller's columns; 022
 added `published_at`). Only
 the server writes them; the CLI and the Action write none. The
-[poller](/internals/scheduler/) re-reads the catalog and OSV rows, and runs
+[poller](/internals/scheduler/) refreshes catalog and advisory rows, and runs
 read their freshness.
 
 - `fleet_watch` holds one row per watched thing: a catalog (its lookup key),
-  an OSV query (direct, lockfile and SBOM packages), a git ref, a mutable
-  tag or an image tag, keyed by kind, scope and the key's canonical JSON,
+  an OSV query (direct, lockfile and SBOM packages), a source repository's
+  published advisories, a git ref, a mutable tag or an image tag, keyed by kind, scope and the key's canonical JSON,
   with a hash of the last content a settle read (`NULL` after a failed
   read). The scope is empty for a row whose answer is the same for every
   installation, which they all share. Catalogs and OSV queries follow one
@@ -584,8 +584,8 @@ read their freshness.
   image tag is public when its reads sent no credential: no mirror stands in
   for a registry, and an entry that sends none reads what anyone would.
   Everything else is scoped to the owning installation and a digest of the
-  credential scope and operator registry entries it was read under; git
-  refs and tags, read with the installation token, always are.
+  credential scope and operator registry entries it was read under. GitHub
+  repository advisories, git refs and tags always use that scope.
   The poller's columns: `observed_at`, when upstream last confirmed the
   content (a run's own read, or a poll); `max_age_ms`, the shortest bound
   among the row's dependents, 0 for a kind the poller does not watch;

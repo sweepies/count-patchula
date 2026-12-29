@@ -14,7 +14,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | Policy | [Select and apply rules](/guide/rules/) across all managers | Options per ecosystem entry |
 | Auto-merge | [`merge = true`](/guide/auto-merge/) in a rule | A GitHub Actions workflow you write |
 | Overview | [Dependency dashboard](/guide/dashboard/) issue with checkboxes | Pull requests, alerts and update logs |
-| Advisories | [OSV.dev](/guide/security/), on by default; image SBOMs checked | GitHub Advisory Database; alerts in the Security tab |
+| Advisories | [OSV.dev and image publishers' GitHub advisories](/guide/security/), including SBOM checks for pinned images | GitHub Advisory Database; alerts in the Security tab |
 | Release-age wait | 24 hours by default ([`waitHours`](/guide/lookup-policy/#the-release-age-wait)) | `cooldown` |
 | Lockfile refresh | [Weekly](/guide/lockfile-maintenance/), when a rule turns it on | None |
 | Digest pins | Actions and images pinned by default | Existing pins updated; new ones not added |
@@ -96,7 +96,8 @@ GitHub.com, and the CLI updates local checkouts directly.
 | `registries` | Operator [`registries`](/guide/private-registries/) in the server settings file |
 | Auto-merge workflow | `apply { merge = true }` |
 
-The default limit of ten concurrent PRs applies only to ordinary updates; the
-rest are listed on the dashboard, and security fixes ignore it. See
+The default limit of ten concurrent PRs holds back ordinary updates and
+lists them on the dashboard. Updates with [security priority](/guide/security/#which-fixes-get-priority)
+bypass the limit. See
 [departures from Renovate](/renovate/departures/) for other defaults that
 also affect Dependabot users, such as [digest pins](/renovate/departures/#explicit-defaults).
