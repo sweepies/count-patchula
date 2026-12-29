@@ -337,7 +337,12 @@ below the fixups still has to be proven his.
   GitHub refuse the update. He then reads the branch again: a new head that
   is not provably his leaves the branch tainted, and one still his ends
   the run stale.
-- **Taking a branch back** is the one rewrite of a branch that is not his.
+- **A branch its merged PR left behind** may hold other people's commits. He
+  rewrites it only when a PR of his own from it merged into the default branch
+  with exactly the head he read and no PR is open on it, so every commit he
+  replaces was merged. A push after the merge changes the head, and the lease
+  covers one made during the run.
+- **Taking a branch back** is the one rewrite that can discard unmerged work.
   It needs the box in the tainted callout ticked, which anyone who can edit
   the PR description can do: the repository's own writers, whom this model
   trusts. The tick names the exact head he found tainted, and the rewrite is

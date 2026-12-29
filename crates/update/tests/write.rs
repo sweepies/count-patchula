@@ -470,6 +470,72 @@ async fn human_commit_is_tainted_even_with_copied_patchula_markers() {
     check_transcript();
 }
 
+/// A merged PR's branch nobody deleted is started afresh, a person's commits
+/// on it included, but only while it is exactly what his PR merged.
+#[tokio::test(start_paused = true)]
+async fn a_branch_left_by_a_merged_pr_is_started_afresh() {
+    let mut servers = Vec::new();
+    for (case, reused) in [
+        ("merged", true),
+        ("pushed since", false),
+        ("closed unmerged", false),
+        ("merged elsewhere", false),
+        ("another author", false),
+        ("open again", false),
+    ] {
+        let (mut first, snapshot) = make_plan("22.0.0");
+        let server = fake(&snapshot);
+        servers.push(server.clone());
+        let github = client(server.clone()).await;
+        write_one(&github, &mut first, &snapshot).await;
+        let branch = first.action().branch.clone();
+        let his = first.action().commit.clone().unwrap();
+        push_on(&server, &branch, &his, "edited", "a human edit");
+        let body = format!(
+            "<!-- patchula:{{\"version\":1,\"identity\":\"{}\",\"update\":\"{}\"}} -->",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        let pull = |number: u64, state: &str, merged_at: Value| {
+            json!({"number":number,"node_id":format!("N{number}"),"html_url":"u",
+                "state":state,"title":"t","body":body,"user":{"login":"patchula[bot]"},
+                "head":{"ref":branch,"sha":"edited","repo":{"full_name":"demo/app"}},
+                "base":{"ref":"main","repo":{"full_name":"demo/app"}},
+                "labels":[],"auto_merge":null,"merged_at":merged_at})
+        };
+        let mut merged = pull(7, "closed", json!("2026-01-01T00:00:00Z"));
+        match case {
+            "closed unmerged" => merged["merged_at"] = Value::Null,
+            "merged elsewhere" => merged["base"]["ref"] = json!("release"),
+            "another author" => merged["user"]["login"] = json!("human"),
+            _ => {}
+        }
+        server.state().repo_mut().prs.insert(7, merged);
+        if case == "open again" {
+            let open = pull(8, "open", Value::Null);
+            server.state().repo_mut().prs.insert(8, open);
+        }
+        let tip = if case == "pushed since" {
+            push_on(&server, &branch, "edited", "later", "after the merge");
+            "later"
+        } else {
+            "edited"
+        };
+        let (mut next, _) = make_plan("22.1.0");
+        write_one(&github, &mut next, &snapshot).await;
+        let now = server.state().repo().refs[&format!("refs/heads/{branch}")].clone();
+        if reused {
+            assert_eq!(next.action().status, BranchStatus::Updated, "{case}");
+            assert_eq!(next.action().previous_commit.as_deref(), Some(tip));
+            assert_eq!(Some(&now), next.action().commit.as_ref(), "{case}");
+        } else {
+            assert_eq!(next.action().status, BranchStatus::Tainted, "{case}");
+            assert_eq!(now, tip, "{case}");
+        }
+    }
+    check_transcript();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_human_below_the_bot_head_and_a_foreign_committer_are_tainted() {
     let mut servers = Vec::new();

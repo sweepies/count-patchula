@@ -2256,8 +2256,8 @@ impl FakeGitHub {
     /// `created` (the default, and the only sort the fake models);
     /// `direction` is `desc` (the `created` default) or `asc`;
     /// `per_page` defaults to 30 and caps at 100; `page` defaults to 1.
-    /// The `head`/`base` filters and every other parameter are unmodeled
-    /// and panic, so a caller the fake cannot answer truthfully fails
+    /// `head` is `owner:branch`. The `base` filter and every other
+    /// parameter are unmodeled and panic, so a caller the fake cannot answer truthfully fails
     /// loudly instead of reading a plausible wrong listing.
     fn list_pulls(
         &self,
@@ -2269,8 +2269,15 @@ impl FakeGitHub {
         let mut descending = true;
         let mut per_page = 30_usize;
         let mut page = 1_usize;
+        let mut head = None;
         for (key, value) in request.url().query_pairs() {
             match key.as_ref() {
+                "head" => {
+                    let (owner, branch) = value
+                        .split_once(':')
+                        .unwrap_or_else(|| panic!("unmodeled pulls `head` {value:?}"));
+                    head = Some((owner.to_owned(), branch.to_owned()));
+                }
                 "state" => match value.as_ref() {
                     "open" | "closed" | "all" => state = value.into_owned(),
                     other => panic!("unmodeled pulls `state` {other:?}"),
@@ -2306,6 +2313,15 @@ impl FakeGitHub {
                 "open" => pr["state"] == "open",
                 "closed" => pr["state"] == "closed",
                 _ => true,
+            })
+            .filter(|pr| {
+                head.as_ref().is_none_or(|(owner, branch)| {
+                    pr["head"]["ref"] == branch.as_str()
+                        && pr["head"]["repo"]["full_name"]
+                            .as_str()
+                            .and_then(|name| name.split('/').next())
+                            == Some(owner.as_str())
+                })
             })
             .cloned()
             .collect();
