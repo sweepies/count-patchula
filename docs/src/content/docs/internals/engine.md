@@ -247,7 +247,10 @@ are compared with. The receipt then records the fixup's commit and tree. A
 moved base always takes the full check, which rewrites the branch if the base
 changed a file only the fixups change.
 
-A failed ownership check leaves the branch [tainted](/guide/pull-requests/#tainted-branches).
+When the check fails, the writer lists the branch's PRs. If one of the
+Count's own merged into the default branch with exactly this head, and none is
+open, the branch is a leftover and is rewritten as a fresh commit on the base.
+Otherwise it is left [tainted](/guide/pull-requests/#tainted-branches).
 The PR offers a take-back action tied to that exact head. Accepting it
 permits a fresh replacement commit with a lease on the observed head.
 See [branch ownership](/internals/threat-model/#branch-ownership).

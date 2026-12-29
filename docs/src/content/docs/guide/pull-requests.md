@@ -117,6 +117,11 @@ A branch is tainted when someone else has taken it from the Count:
 - its tip was replaced, so it no longer records a base he wrote, or records
   one that is not a commit in the repository.
 
+A branch left behind after its PR merged is not tainted, even with your
+commits on it. While it still points at the commit that merged into the default
+branch, everything on it was merged, so he starts it afresh for the next update.
+A push after the merge taints it as usual.
+
 He stops updating, rebasing and closing a tainted branch's PR, and never
 deletes the branch. He says so once, in a caution callout at the top of his
 part of the PR description: the branch is tainted, why, and how to hand it

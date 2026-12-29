@@ -772,6 +772,54 @@ fn tainted(plan: &mut Plan, old: &str, taint: Taint, reason: &str) -> Option<Exi
     None
 }
 
+/// Whether `branch` still points at `head` only because nobody deleted it
+/// after its PR merged: one of his PRs from it merged into the default
+/// branch with exactly `head`, and none is open on it. Whatever is on it was
+/// merged, so replacing it loses nothing. GitHub keeps a merged PR's head
+/// where it merged, so a push since then no longer matches.
+async fn left_by_merge(
+    client: &Client,
+    base: &Base,
+    branch: &str,
+    head: &str,
+) -> Result<bool, Error> {
+    let repo = base.repository.as_str();
+    let owner = repo.split('/').next().unwrap_or_default();
+    let mut url = reqwest::Url::parse(&format!("https://api.github.com/repos/{repo}/pulls"))
+        .expect("validated repo");
+    url.query_pairs_mut()
+        .append_pair("state", "all")
+        .append_pair("head", &format!("{owner}:{branch}"))
+        .append_pair("per_page", "100");
+    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    let pulls = client.get_fresh::<Vec<PullRequest>>(&path).await?;
+    Ok(pulls.iter().all(|pr| pr.state != "open")
+        && pulls.iter().any(|pr| {
+            pr.merged_at.is_some()
+                && pr.head.sha == head
+                && pr.base.branch == base.default_branch
+                && crate::pull_requests::owned_pr(pr, &base.actor, repo)
+                && crate::pull_requests::branch(pr) == branch
+        }))
+}
+
+/// What becomes of a branch at `old` that is not provably his: started
+/// afresh when a merged PR left it behind (see [`left_by_merge`]), else
+/// [`tainted`].
+async fn not_his(
+    client: &Client,
+    plan: &mut Plan,
+    base: &Base,
+    old: &str,
+    taint: Taint,
+    reason: &str,
+) -> Result<Option<Existing>, Error> {
+    if left_by_merge(client, base, &plan.action().branch, old).await? {
+        return Ok(Some(Existing::Rewrite { moved_base: false }));
+    }
+    Ok(tainted(plan, old, taint, reason))
+}
+
 /// Whether a branch with fixups still applies to `base` where only they
 /// change it: at each path that differs between the Count's own tree `his`
 /// and the `tip`'s, `base` holds what `his` does. A path the plan writes is
@@ -801,8 +849,9 @@ fn fixups_apply(
 /// The full check of an existing branch at `old`: its tip, the history
 /// since its recorded base, and its tree when the plan may already be on
 /// it. Fixups on top of his commit are looked through, and stay while that
-/// commit needs no rewrite. `None` when the branch is not provably the Count's and was left
-/// alone (the plan is tainted).
+/// commit needs no rewrite. `None` when the branch is not provably the
+/// Count's, no merged PR left it behind, and it was left alone (the plan is
+/// tainted).
 async fn inspect(
     client: &Client,
     plan: &mut Plan,
@@ -822,39 +871,51 @@ async fn inspect(
     let fixups = his.sha != old;
     let tip_message = his.message.as_str();
     if trailers::base(tip_message).is_none() {
-        return Ok(tainted(
+        return not_his(
+            client,
             plan,
+            base,
             old,
             Taint::Rewritten,
             "unmarked branch history; left untouched",
-        ));
+        )
+        .await;
     }
     let Some(recorded) = recorded_base(tip_message) else {
-        return Ok(tainted(
+        return not_his(
+            client,
             plan,
+            base,
             old,
             Taint::Rewritten,
             "invalid recorded branch base; left untouched",
-        ));
+        )
+        .await;
     };
     let Some(compare) = crate::cleanup::compare(client, repo, recorded, &his.sha).await? else {
-        return Ok(tainted(
+        return not_his(
+            client,
             plan,
+            base,
             old,
             Taint::Rewritten,
             "recorded branch base is not a commit here; left untouched",
-        ));
+        )
+        .await;
     };
     let commits = &compare.commits;
     let total = compare.total_commits;
     let owned = total == commits.len() as u64 && all_ours(commits, actor);
     if !owned {
-        return Ok(tainted(
+        return not_his(
+            client,
             plan,
+            base,
             old,
             Taint::Commits,
             "branch contains human, unverified, unmarked or uninspectable commits; left untouched",
-        ));
+        )
+        .await;
     }
     // `all_ours` holds only for a non-empty history.
     if commits.last().is_none_or(|latest| latest.sha != his.sha) {
