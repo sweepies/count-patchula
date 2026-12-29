@@ -2809,6 +2809,7 @@ async fn security_updates_skip_the_concurrent_and_hourly_limits() {
     let (p, snapshot) = make_plan("22.0.0");
     let (security, _) = make_plan("24.0.0");
     let mut draft = Draft::from(security);
+    draft.changes_mut()[0].security = true;
     draft.changes_mut()[0].advisories = vec![
         serde_json::from_value(
             json!({"id":"GHSA-test","url":"https://osv.dev/vulnerability/GHSA-test"}),

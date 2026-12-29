@@ -162,7 +162,7 @@ fn rows(changes: &[Change]) -> Vec<Row<'_>> {
                 .unwrap_or("unchanged"),
             c.digest.as_deref(),
         );
-        let security = !c.advisories.is_empty();
+        let security = c.security;
         match rows.iter_mut().find(|r| {
             r.first.source == c.source
                 && r.first.registry == c.registry
@@ -1042,7 +1042,9 @@ fn security_section(changes: &[crate::Change]) -> (String, String) {
         listing(&packages)
     );
     let mut head = crate::body::Body::new(ADVISORY_CAP / 2, 0);
-    head.push(&headline, usize::MAX);
+    if changes.iter().any(|c| c.security) {
+        head.push(&headline, usize::MAX);
+    }
     let head = head.into_text();
     let by_package = packages.len() > 1;
     let opening = format!(

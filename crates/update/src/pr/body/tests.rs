@@ -404,6 +404,7 @@ mod security_tests {
             release_notes: true,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: true,
             advisories: vec![advisory],
             image: None,
             via: Vec::new(),
@@ -492,6 +493,7 @@ mod image_tests {
             release_notes: true,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: false,
             advisories: Vec::new(),
             image: Some(Box::new(check)),
             via: Vec::new(),
@@ -503,6 +505,21 @@ mod image_tests {
             state: serde_json::from_value(serde_json::json!(state)).unwrap(),
             ..ImageCheck::default()
         }
+    }
+
+    #[test]
+    fn routine_image_fixes_stay_in_the_details_without_a_headline() {
+        let mut rebuild = change("base", state("checked"));
+        let record = serde_json::json!({
+            "id": "GO-2026-0001", "url": "https://osv.dev/vulnerability/GO-2026-0001",
+            "severity": "moderate"
+        });
+        rebuild
+            .advisories
+            .push(serde_json::from_value(record).unwrap());
+        let (head, details) = security_section(&[rebuild]);
+        assert!(head.is_empty());
+        assert!(details.contains("GO-2026-0001"));
     }
 
     #[test]
@@ -518,6 +535,7 @@ mod image_tests {
             })
             .collect();
         let mut fixing = change("debian", check);
+        fixing.security = true;
         // Only even IDs have confirmed records.
         fixing.advisories = (0..400)
             .step_by(2)

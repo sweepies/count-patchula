@@ -454,7 +454,7 @@ pub fn apply(
             }
             if let Some(delivery) = &evidence.delivery
                 && evidence.branch_checks == Some(false)
-                && plan.changes().iter().any(|c| !c.advisories.is_empty())
+                && plan.security()
                 && !delivery.ships(&files)
             {
                 holding.push((
@@ -760,6 +760,7 @@ mod tests {
             release_notes: false,
             body_notes: Vec::new(),
             skip_pr_limits: false,
+            security: advisory,
             advisories: advisory
                 .then(|| patchula_report::Advisory {
                     id: "GHSA-jf85-cpcp-j695".into(),

@@ -157,15 +157,20 @@ An empty OS package list is trusted as "nothing to list" only from a generator
 that catalogs whole images: Docker Scout, syft or apko. Any other generator's
 empty list is `sbom-without-os`.
 
-A rebuild that fixes something gets the advisory IDs in `fixes`, the policy of
-`security.apply` and `security.label`, through `Evaluator::secure`. `secure`
-refuses, and the rebuild stays an ordinary update, when `security.apply` turns
-off `active` or `digest`, or its `permitted` filter doesn't match the new tag. The
-advisories join `metadata.advisories`, so the dashboard's known
-vulnerabilities and the PR's `Change.advisories` carry them; the comparison
-itself is `Update.image`, and the current digest's warning, if any, is
-`metadata.image`. A warning for an image matched by `security.quietImages`
-carries the reason in `silenced`; the dashboard lists it under "Silenced".
+Every verified package fix appears under `image.fixed` and its advisory
+joins `metadata.advisories`. The Count uses the original OSV ID or its
+alias to associate the fix with the update in the PR and dashboard.
+
+A high or critical fix can give a rebuild security priority through
+`Evaluator::secure`. That requires `security.apply` to allow updates,
+digests and the proposed tag. A publisher's release fix already has its
+own policy. On a security update, `fixes` includes all confirmed fixes.
+Routine updates keep their ordinary policy and show their fixes in the
+collapsed advisory table.
+
+The current digest's warning is `metadata.image`. The dashboard collapses
+coverage warnings. A warning matched by `security.quietImages` carries the
+reason in `silenced` and appears under "Silenced".
 
 If the OSV call fails, comparisons with package queries become `unreadable`, so a failure never reads as "nothing
 fixed".

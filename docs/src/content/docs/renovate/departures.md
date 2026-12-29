@@ -308,7 +308,7 @@ See [security advisories](/guide/security/).
 ### Image rebuild advisories {#image-advisories}
 
 - **Renovate:** Vulnerability alerts cover package ecosystems, not the OS packages inside an image
-- **The Count:** Compares OS packages and application libraries in a pinned image's old and new SBOMs through OSV.dev and marks confirmed fixes as security updates
+- **The Count:** Compares OS packages and application libraries in a pinned image's old and new SBOMs through OSV.dev and gives high and critical package fixes security priority
 - **Why:** Rebuilds of a pinned tag are mostly OS security fixes, which otherwise look like any other digest change
 
 See [container image rebuilds](/guide/security/#container-image-rebuilds).

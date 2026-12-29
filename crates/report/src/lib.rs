@@ -513,7 +513,8 @@ pub struct Update {
     pub policy: Option<std::sync::Arc<UpdatePolicy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_age: Option<ReleaseAge>,
-    /// IDs of the current version's advisories that the target no longer has.
+    /// Fixes on an update receiving security priority. Routine image
+    /// updates still report every confirmed package fix in `image.fixed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<String>,
     /// The comparison of a pinned image's old and new SBOMs, boxed: few
@@ -525,6 +526,20 @@ pub struct Update {
     /// its Cargo must be told to allow too-new releases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown: Option<Box<Cooldown>>,
+}
+
+impl Update {
+    /// A routine rebuild can fix an advisory without receiving security
+    /// priority. The comparison keeps raw OSV IDs after alias merging.
+    pub fn fixes_advisory(&self, advisory: &Advisory) -> bool {
+        self.fixes.contains(&advisory.id)
+            || self.image.as_ref().is_some_and(|image| {
+                image.state != ImageState::Unreadable
+                    && image.fixed.iter().any(|fixed| {
+                        fixed.id == advisory.id || advisory.aliases.contains(&fixed.id)
+                    })
+            })
+    }
 }
 
 patchula_words::words!(

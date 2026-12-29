@@ -552,6 +552,7 @@ async fn only_an_osv_match_marks_an_image_rebuild_as_a_security_fix() {
     interactions.push(osv_record(
         "GO-2026-0001",
         json!({"id":"GO-2026-0001","modified":"2026-10-01T00:00:00Z",
+            "database_specific":{"severity":"HIGH"},
             "affected":[{"package":{"ecosystem":"Go","name":"example.com/Lib"},
             "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"2.0.0"}]}]}]}),
     ));
@@ -649,7 +650,7 @@ async fn rebuild_with_many_advisories(
     let (new, more) = simulated_image("spec/many", "amd64", &[("openssl", "2")], none);
     images.extend(more);
     let dockerfile = format!("FROM registry.example/spec/many:1.0@{old}\n");
-    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"dockerfile\" }\nsecurity { imagePlatforms = new Listing { \"linux/amd64\" } }\n";
+    let config = "amends \"PatchulaConfig.pkl\"\nmanagers = new Listing { \"dockerfile\" }\ndefaults { group = \"base-images\" }\nsecurity { imagePlatforms = new Listing { \"linux/amd64\" } }\n";
     let mut interactions = vec![exchange(
         "POST",
         "https://api.github.com/graphql",
@@ -732,6 +733,15 @@ async fn rebuild_with_many_advisories(
     for id in read {
         let mut record = json!({"id":id,"modified":"2026-10-01T00:00:00Z","summary":format!("{id} summary"),
             "affected":[{"package":{"ecosystem":"Debian:12","name":"openssl"}}]});
+        let severity = match *id {
+            "DSA-6000-1" => Some("CRITICAL"),
+            "DEBIAN-CVE-2025-3" => Some("MODERATE"),
+            "DEBIAN-CVE-2025-2" => Some("LOW"),
+            _ => None,
+        };
+        if let Some(severity) = severity {
+            record["database_specific"] = json!({"severity":severity});
+        }
         if withdrawn.contains(id) {
             record["withdrawn"] = json!("2026-10-02T00:00:00Z");
         }
@@ -793,6 +803,16 @@ async fn an_image_rebuild_verifies_every_fix_and_samples_introductions() {
     let dep = rebuild_with_many_advisories(&["DEBIAN-CVE-2025-4"], &read).await;
     let update = &dep.updates[0];
     assert_eq!(update.fixes.len(), 7, "{:?}", update.fixes);
+    assert!(update.group.is_none());
+    assert!(
+        update
+            .policy
+            .as_ref()
+            .unwrap()
+            .labels
+            .iter()
+            .any(|l| l == "security")
+    );
     assert!(!update.fixes.contains(&"DEBIAN-CVE-2025-4".to_owned()));
     let check = update.image.as_ref().unwrap();
     assert_eq!(check.fixed.len(), 7);
@@ -814,9 +834,10 @@ async fn an_image_rebuild_verifies_every_fix_and_samples_introductions() {
     assert_eq!(check.introduced_details.len(), 5);
 }
 
-/// Withdrawing the highest ranked records leaves the other fixes intact.
+/// Withdrawing the critical record leaves moderate, low and unrated
+/// fixes visible while keeping the rebuild in its ordinary group.
 #[tokio::test]
-async fn withdrawn_fixes_leave_the_other_records_intact() {
+async fn routine_fixes_survive_without_priority_after_a_critical_withdrawal() {
     let first = [
         "DSA-6000-1",
         "DEBIAN-CVE-2025-7",
@@ -835,23 +856,35 @@ async fn withdrawn_fixes_leave_the_other_records_intact() {
         .collect();
     let dep = rebuild_with_many_advisories(&first, &read).await;
     let update = &dep.updates[0];
-    assert_eq!(
-        update.fixes,
-        [
-            "DEBIAN-CVE-2025-1",
-            "DEBIAN-CVE-2025-2",
-            "DEBIAN-CVE-2025-3"
-        ]
-    );
+    assert!(update.fixes.is_empty());
+    assert_eq!(update.group.as_deref(), Some("base-images"));
     assert!(
-        update
+        !update
             .policy
             .as_ref()
             .unwrap()
             .labels
-            .contains(&"security".to_owned())
+            .iter()
+            .any(|l| l == "security")
     );
-    assert_eq!(dep.metadata.as_ref().unwrap().advisories.len(), 3);
+    let advisories = &dep.metadata.as_ref().unwrap().advisories;
+    assert_eq!(advisories.len(), 3);
+    assert_eq!(update.image.as_ref().unwrap().fixed.len(), 3);
+    assert!(advisories.iter().all(|a| update.fixes_advisory(a)));
+    assert_eq!(
+        advisories
+            .iter()
+            .map(|a| (a.id.as_str(), a.severity))
+            .collect::<Vec<_>>(),
+        [
+            ("DEBIAN-CVE-2025-1", None),
+            ("DEBIAN-CVE-2025-2", Some(patchula_words::Severity::Low)),
+            (
+                "DEBIAN-CVE-2025-3",
+                Some(patchula_words::Severity::Moderate)
+            )
+        ]
+    );
 }
 
 /// A rebuild whose every fix turns out withdrawn is no security fix.

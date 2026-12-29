@@ -331,14 +331,16 @@ impl Engine {
                 let (verified, introduced) =
                     patchula_lookup::images::advisories(&check, &lookups.image_found);
                 if check.state != patchula_report::ImageState::Unreadable && !verified.is_empty() {
-                    let secured = match eval.secure(&dep.dependency, proposal) {
-                        Ok(secured) => secured,
-                        Err(e) => {
-                            report.warnings.push(package_warning(&dep.dependency, e));
-                            false
-                        }
-                    };
-                    if secured {
+                    // A release fix already has its own security policy. An
+                    // SBOM alone can promote the update only for a serious fix.
+                    // Keep the full comparison and records at every severity.
+                    let priority = !proposal.fixes.is_empty()
+                        || (verified.iter().any(urgent_image_fix)
+                            && eval.secure(&dep.dependency, proposal).unwrap_or_else(|e| {
+                                report.warnings.push(package_warning(&dep.dependency, e));
+                                false
+                            }));
+                    if priority {
                         proposal.fixes.extend(verified.iter().map(|a| a.id.clone()));
                         security_label(&mut proposal.policy, &config.security.label);
                     }
@@ -776,6 +778,16 @@ impl Engine {
     }
 }
 
+/// Only applies to packages inside images. The publisher's own release
+/// advisories and direct dependency advisories qualify at any severity.
+fn urgent_image_fix(advisory: &patchula_report::Advisory) -> bool {
+    use patchula_words::Severity;
+    match advisory.severity {
+        Some(Severity::Critical | Severity::High) => true,
+        Some(Severity::Moderate | Severity::Low) | None => false,
+    }
+}
+
 /// Give a security fix the configured `label`, once.
 fn security_label(policy: &mut Option<std::sync::Arc<patchula_report::UpdatePolicy>>, label: &str) {
     if let Some(policy) = policy
@@ -895,5 +907,16 @@ mod tests {
         let merged = source.iter().find(|a| a.id == "GHSA-A").unwrap();
         assert_eq!(merged.fixed_in.as_deref(), Some("3.5.0"));
         assert!(merged.aliases.iter().any(|id| id == "GO-A"));
+        let mut routine = proposal(&[]);
+        routine.image = Some(Box::new(patchula_report::ImageCheck {
+            state: patchula_report::ImageState::Checked,
+            fixed: vec![patchula_report::ImageAdvisory {
+                id: "GO-A".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        assert!(routine.fixes_advisory(merged));
+        assert!(!routine.fixes_advisory(source.iter().find(|a| a.id == "DSA-B").unwrap()));
     }
 }

@@ -423,3 +423,42 @@ fn skip_pr_limits_admits_a_plan_whose_changes_all_opt_in() {
         );
     }
 }
+
+/// Reporting an image fix alone must never grant a PR a slot.
+#[test]
+fn routine_image_findings_obey_both_pr_limits() {
+    let plan = |branch: &str, security: bool| {
+        let mut change = testing::change(branch);
+        change.source = patchula_words::Source::Docker;
+        change.security = security;
+        let advisory = serde_json::json!({
+            "id": "GHSA-example", "url": "https://example.com/advisory", "severity": "moderate"
+        });
+        change
+            .advisories
+            .push(serde_json::from_value(advisory).unwrap());
+        Draft::new(BranchAction {
+            repository: REPO.into(),
+            ..testing::action(branch)
+        })
+        .change(change)
+        .build()
+    };
+    for (config, hold) in [
+        (config(Some(1), None), Hold::Concurrent),
+        (config(None, Some(1)), Hold::PerHour),
+    ] {
+        let mut plans = vec![
+            plan(PLAN_A_BRANCH, false),
+            plan(PLAN_B_BRANCH, false),
+            plan(OTHER_BRANCH, true),
+        ];
+        let controls = Controls::default();
+        let pulls = read(&[], &plans, &controls);
+        admit(&pulls, &mut plans, &controls, &config, OWNER);
+        assert_eq!(
+            plans.iter().map(|p| p.held(&hold)).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+    }
+}

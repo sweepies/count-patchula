@@ -47,8 +47,8 @@ can need CRDs the old bundle doesn't have. So the bundle moves as one piece:
   file out), or the header names no exact release (a release candidate such
   as `v2.10.0-rc.1`), nothing regenerates the bundle and the images stay as
   they are; the reason says what regeneration needs.
-- When an image in the bundle has a fix (an
-  [image rebuild advisory](/guide/security/#container-image-rebuilds)), the
+- When a controller image gets
+  [security priority](/guide/security/#which-fixes-get-priority), the
   Count reads which controller releases the newest Flux release ships, from
   its manifests in `fluxcd/flux2`. If it ships that controller at or past the
   fixing release, the Flux update is a security update, labeled and under

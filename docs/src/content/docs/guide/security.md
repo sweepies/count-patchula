@@ -3,8 +3,9 @@ title: "Security advisories"
 description: "How the Count checks dependencies against OSV.dev and container images against their source repositories' advisories, and marks security updates."
 ---
 The Count compares installed versions with advisories from
-[OSV.dev](https://osv.dev). A proposed update that fixes a known
-vulnerability appears as a security update in the report, dashboard and PR.
+[OSV.dev](https://osv.dev) and checks image releases against their publishers'
+GitHub advisories. The Count reports every confirmed fix. The source and
+severity of the finding determine which updates get security priority.
 
 ## What gets checked
 
@@ -81,6 +82,19 @@ a direct dependency or [lockfile maintenance](/guide/lockfile-maintenance/).
 To report these vulnerabilities without proposing fixes, select
 `kinds { "transitive" }` and set `apply { active = false }`.
 
+## Which fixes get priority
+
+| What the update fixes | Security priority |
+|---|---|
+| A direct dependency or lockfile-only package | Any severity |
+| The application release named in the image publisher's advisory | Any severity |
+| An OS package or library inside an image, identified through its SBOM | High or critical |
+
+A single qualifying fix puts the update under `security.apply`. If an image
+update fixes only moderate, low or unrated package advisories, it keeps its
+ordinary group, wait, schedule and PR limits. The fixes still appear in the
+PR's collapsed advisory table, on the dashboard and in the report.
+
 ## What a security update looks like
 
 An update fixes an advisory when the current version is affected and the
@@ -95,7 +109,8 @@ advisory whose ranges the Count cannot evaluate is never claimed as fixed.
 - **The dashboard** lists every known vulnerability first, with the update that
   fixes it or the release that would.
 - **The report** lists the advisories affecting each dependency under
-  `metadata.advisories`, and the ones each update fixes under `fixes`. See the
+  `metadata.advisories`. Security updates list their fixes in `fixes`. All
+  image package fixes appear in `image.fixed`, including routine ones. See the
   [report reference](/reference/report/).
 - **The terminal UI** marks security updates in red and names what they fix.
 
@@ -118,9 +133,8 @@ stay unrated.
   terminal shows it as `unknown`, PR tables as `unrated`, and the dashboard and
   report leave it out. It sorts after every rated advisory on the dashboard.
 
-Severity orders the dashboard's vulnerabilities, most severe first, and shows
-in PR tables, the dashboard, the report and the terminal. It doesn't change
-which updates are proposed or labeled `security`.
+Severity orders the dashboard's vulnerabilities, most severe first. Only
+the priority of image package fixes depends on severity.
 
 The terminal lists each advisory once per package and version, with the
 manifests that declare that version (named up to two, counted past that), so
@@ -215,9 +229,10 @@ advisories, and flags newly introduced advisories. The report keeps the
 package versions, platforms and individual OSV IDs. Coverage gaps appear
 in the report and on the dashboard.
 
-Only a confirmed, active OSV record can qualify a rebuild as a security
-fix. Disabling updates or digests in `security.apply` or excluding the
-tag with `permitted` still allows the comparison to appear.
+Only a confirmed, active high or critical OSV record can give a rebuild
+security priority on its own. Disabling updates or digests in
+`security.apply` or excluding the tag with `permitted` still allows the
+comparison to appear.
 
 | State | Meaning |
 |---|---|
@@ -230,9 +245,9 @@ tag with `permitted` still allows the comparison to appear.
 | `os-not-covered` | The OS is one OSV.dev has no advisories for (a warning) |
 | `unreadable` | A transient failure, such as a registry rate limit; retried next run |
 
-The dashboard lists every pinned image whose current digest is in a warning
-state under "Images the Count can't vouch for", so a gap shows before the first
-rebuild. The update is still proposed either way.
+The dashboard keeps image coverage gaps in a collapsed section under
+"Images the Count can't vouch for". A gap can appear before the first
+rebuild and does not block an update.
 
 SBOMs are per platform. By default the Count compares `linux/amd64` only;
 add `linux/arm64` or any other platform to `security.imagePlatforms` to compare
@@ -249,19 +264,19 @@ and, after `http.registryFreshnessSecs` (one hour by default), referrer
 listings and attestation tags. Missing digests,
 referrer endpoints and attestation tags are retried after a day.
 
-The Count fetches details for up to five prioritized fixes and five
-introduced advisories. If all the fixes have been withdrawn he continues
-until he confirms one or exhausts the list.
+The Count fetches every potential fix in full to exclude withdrawn records
+and combine aliases. He fetches details for up to five newly introduced
+advisories.
 
 ## Security updates go first
 
-The Count applies `security.apply` after your rules. By default a fix
+The Count applies `security.apply` after your rules. By default a security update
 skips the ordinary release-age wait and schedule windows, leaves its group
 and uses `fix(deps):` in the commit and PR title. The prefix also applies
 to transitive fixes, image rebuilds and branches where only some occurrences
 of a package need the fix.
 
-A new pin that fixes an advisory gets [a branch of its own](/guide/pull-requests/#branch-names),
+A new pin with security priority gets [a branch of its own](/guide/pull-requests/#branch-names),
 so no other pin can hold it back.
 
 Security PRs bypass `prs.concurrent` and `prs.perHour`. The Count refreshes
@@ -290,8 +305,8 @@ permitted release already fixes everything, nothing extra is proposed.
 ```pkl
 security {
   advisories = true    // check for known vulnerabilities
-  label = "security"   // added to PRs that fix an advisory; "" adds none
-  apply {              // overrides for updates that fix an advisory
+  label = "security"   // added to security PRs, "" adds none
+  apply {              // overrides for updates with security priority
     waitHours = 0
     windows = new Listing {}
     group = ""
@@ -306,8 +321,9 @@ security {
 }
 ```
 
-`advisories = false` turns the lookup off for a repository, images included, and
-`images = false` turns off only the image comparison. With `images` on,
-`imagePlatforms` must list at least one platform. An image in
+`advisories = false` turns off all advisory checks for a repository.
+`images = false` turns off SBOM reads. The Count still checks the publisher's
+release advisories, except for nested Go modules that require SBOM evidence.
+With `images` on, `imagePlatforms` must list at least one platform. An image in
 `quietImages`, matched like a dependency pattern, appears under "Silenced"
 on the dashboard with your reason.
