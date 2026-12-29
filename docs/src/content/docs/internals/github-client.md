@@ -15,7 +15,7 @@ client never reads the environment; the CLI and server supply the credentials.
 When the operator supplies an [installation token file](/server/settings/#rotating-installation-token),
 `app::App` binds it to one installation. Each credential read reopens the
 file, including the retry after a 401. The readiness probe reads the bot
-login from GraphQL’s `viewer`. Repository membership comes from
+login from GraphQL's `viewer`. Repository membership comes from
 `GET /installation/repositories`, since any token can read a public
 repository. No JWT is signed.
 
