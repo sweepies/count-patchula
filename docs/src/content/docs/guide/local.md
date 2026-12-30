@@ -3,17 +3,9 @@ title: "Running locally"
 description: "Choose a CLI command to list updates, review them, apply them locally or publish them on GitHub."
 ---
 
-Start in your checkout with a read-only lookup. You need
-[the CLI](/installation/) and a [GitHub token](#tokens).
-
-```sh
-patchula lookup --default-config
-```
-
-He lists updates and explains skips. `--default-config` uses the defaults when
-there is no `patchula.pkl`. Without the flag, he [prompts you in a
-terminal](/guide/configuration/#where-the-config-lives). For missing results,
-[trace a dependency through the report](/troubleshooting/missing-updates/).
+For your first read-only scan, [try the CLI](/getting-started/#try-the-cli).
+If your checkout has no `patchula.pkl`, use `--default-config` to skip the
+[interactive prompt](/guide/configuration/#where-the-config-lives).
 
 ## Choose what to change
 
@@ -48,7 +40,8 @@ aren't valid repository names the Count uses the SHA-256 of the name instead.
 
 ## Tokens
 
-`run` and `lookup` take the first of these that is set and not empty:
+`lookup`, `run`, `apply` and `tui` use the first nonempty GitHub token
+they find in this order.
 
 1. `PATCHULA_TOKEN`
 2. `GITHUB_TOKEN`

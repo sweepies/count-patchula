@@ -50,7 +50,7 @@ import SpeedBars from "../../components/SpeedBars.astro";
     <LinkButton href="/guide/how-it-works/" variant="minimal" icon="right-arrow">How it works</LinkButton>
   </Card>
   <Card title="Backed by modern tools" icon="seti:lock">
-    Lockfiles are regenerated with the real tools, from npm to Cargo, Go and uv, installed by mise. npm, pnpm and Yarn Classic locks go through aube, which rewrites them 10 to 20 times faster than npm and pnpm, and every tool's package cache stays warm between runs.
+    The Count uses mise to install lockfile tools such as Cargo, Go and uv. By default, he uses [aube](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic) for faster npm, pnpm and Yarn Classic updates. Package caches stay warm between runs.
 
     <LinkButton href="/guide/lockfiles/" variant="minimal" icon="right-arrow">Lockfiles</LinkButton>
   </Card>
@@ -87,7 +87,7 @@ A one-line `patchula.pkl` opts a repository in with the [default policy](/guide/
 amends "PatchulaConfig.pkl"
 ```
 
-Over 30 ecosystems are supported, from npm and Cargo to Helm, Terraform and Nix
-flakes. See the [compatibility matrix](/renovate/compatibility/).
+The Count ships with 30 [managers](/guide/managers/), covering npm, Cargo, Helm,
+Terraform, Nix flakes and more. See the [compatibility matrix](/renovate/compatibility/).
 
 Compare Count Patchula with [Renovate](/compare/renovate/) and [Dependabot](/compare/dependabot/).

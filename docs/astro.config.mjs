@@ -171,6 +171,7 @@ const sidebar = [
       { label: "Differences from Renovate", slug: "renovate/departures" },
       { label: "Count Patchula vs Renovate", slug: "compare/renovate" },
       { label: "Count Patchula vs Dependabot", slug: "compare/dependabot" },
+      { label: "Benchmarks", slug: "benchmarks" },
     ],
   },
   {
@@ -186,13 +187,6 @@ const sidebar = [
       { label: "Sources", slug: "guide/sources" },
       { label: "Lockfiles", slug: "guide/lockfiles" },
       { label: "Compatibility matrix", slug: "renovate/compatibility" },
-    ],
-  },
-  {
-    label: "About",
-    collapsed: true,
-    items: [
-      { label: "Benchmarks", slug: "benchmarks" },
     ],
   },
   {

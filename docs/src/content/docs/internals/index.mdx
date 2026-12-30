@@ -44,7 +44,15 @@ Read the threat model before changing what a repository can ask the Count to run
 
 ## Test a change
 
-Use [HTTP fixtures](/internals/http-testing/) to replay registry and GitHub responses offline.
+Use `mise run test` to replay [HTTP fixtures](/internals/http-testing/) offline.
+Check what else needs to change alongside the code.
+
+| Change | What to update |
+|---|---|
+| New HTTP requests | [Record fixtures](/internals/http-testing/#recording) with `mise run fixtures:record`. This sets `PATCHULA_RECORD=1` and uses the network. Review the diff and replay offline. |
+| Extraction or proposal rules | Run `mise run corpus:snapshot` and review `tests/corpus-extraction.tsv` and `tests/corpus-proposals.tsv`. |
+| CLI flags | Run `mise run docs:cli` to regenerate the [CLI reference](/reference/cli/), man page and completions. |
+| New manager, source or version scheme | Add its name in backticks to its guide and the [compatibility matrix](/renovate/compatibility/). The `docs_parity` test in `crates/words` checks both. |
 
 The source lives at
 [sweepies/count-patchula](https://github.com/sweepies/count-patchula).

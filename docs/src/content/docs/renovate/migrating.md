@@ -66,10 +66,10 @@ and versioning names, and features with no direct option.
 | `separateMajorMinor` and friends | nothing, one PR per update line is the default |
 | `pinDigests: false` | `apply { digest = false }` |
 | `minimumReleaseAge` | `apply { waitHours = 72 }` |
-| `schedule`, `timezone` | `windows { new Window { cron { ... } zone = "..." } }` |
-| `labels`, `addLabels` | `labels` |
+| `schedule`, `timezone` | Use [`defaults.windows`](#a-worked-example) for the repository or [`apply.windows`](#a-schedule-for-one-rule) for a package rule. |
+| `labels`, `addLabels` | Append with `defaults { labels { "bot" } }`. A rule replaces the list with `apply { labels = new Listing { "frontend" } }`. |
 | `semanticCommitType`, `commitMessagePrefix` | `commitPrefix` |
-| `prBodyNotes` | `bodyNotes` |
+| `prBodyNotes` | `apply { bodyNotes = new Listing { "Check the release notes." } }` |
 | `fetchChangeLogs: "off"` | `releaseNotes = false` |
 | `prConcurrentLimit`, `prHourlyLimit` | `prs { concurrent; perHour }` |
 | `branchPrefix` | `prs { branch }` |
@@ -84,12 +84,11 @@ and versioning names, and features with no direct option.
 | `extractVersion` | `extract` |
 | `datasourceTemplate`, `depNameTemplate`, `packageNameTemplate`, `versioningTemplate` | `source`, `dependency`, `package`, `scheme` |
 
-Watch for these when translating (the [configuration guide](/guide/configuration/)
-has the details):
+Check these [defaults](/guide/configuration/#defaults) when translating.
 
-- A later rule replaces an earlier one's lists instead of merging them.
+- A later rule [replaces an earlier rule's lists](/guide/rules/#replacing-and-clearing-values).
 - Empty `group` means separate PRs.
-- Zero is never "unlimited"; use `null`.
+- Set a PR limit to `null` for unlimited. Zero is invalid.
 - `waitHours` is 24 by default. `windows` take cron expressions, with no
   natural-language schedules.
 - `perHour` is unlimited by default. A rule skips both PR limits with
@@ -101,6 +100,28 @@ has the details):
   opens ten ordinary PRs and lists the rest on the dashboard. Updates with
   [security priority](/guide/security/#which-fixes-get-priority) bypass this
   limit, so a first run can open more than ten.
+
+### A schedule for one rule
+
+To schedule only Vitest updates, put the window in the rule's `apply` block.
+This window opens each Monday at 03:00 London time. The Count proposes
+updates on the [first run after it opens](/guide/rules/#what-a-rule-can-change).
+
+```pkl
+rules {
+  new Rule {
+    select { packages { "vitest"; "glob:@vitest/*" } }
+    apply {
+      windows = new Listing {
+        new Window {
+          cron { "0 3 * * 1" }
+          zone = "Europe/London"
+        }
+      }
+    }
+  }
+}
+```
 
 ## A worked example
 

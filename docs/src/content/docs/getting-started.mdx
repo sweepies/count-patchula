@@ -3,8 +3,6 @@ title: Getting started
 description: Preview updates with one read-only command, then run the Count as a GitHub App server, a GitHub Action or a local CLI.
 ---
 
-import { Steps } from "@astrojs/starlight/components";
-
 Start with a read-only lookup in your checkout, then choose how to run him. We
 recommend the [GitHub App server](/guide/server/), which you can set up without
 a local CLI. To skip the preview, go to [open pull requests](#open-pull-requests).
@@ -61,55 +59,46 @@ repository name.
 
 ## Open pull requests
 
-Opt a repository in by committing [`patchula.pkl`](#add-a-config) to its
-default branch when you're ready for real branches and PRs.
+### Add a config
 
-- **GitHub App server (recommended).** He acts on pushes and dashboard
-  checkboxes and runs on a schedule. [Set it up](#run-him-as-a-server).
-- **GitHub Actions.** Scheduled runs on a CI runner, with no service to host.
-  Use the [GitHub Action](/guide/github-actions/).
-- **Local CLI.** For a one-off run, set `PATCHULA_TOKEN` to a
+Create `patchula.pkl` at the repository root. This one line gives you the
+[defaults](/guide/configuration/#defaults).
+
+```pkl
+amends "PatchulaConfig.pkl"
+```
+
+Commit the file to the default branch when you're ready for PRs. If the
+GitHub App already manages this repository, the push triggers a run.
+
+### Choose how to run the Count
+
+- **[GitHub App server](#run-him-as-a-server) (recommended).** Respond to
+  pushes and dashboard checkboxes between scheduled runs.
+- **[GitHub Actions](/guide/github-actions/).** Run on a schedule without
+  hosting a service.
+- **[Local CLI](/guide/local/).** For a one-off run, set `PATCHULA_TOKEN` to a
   [GitHub App installation token](/server/app/) so GitHub can sign the commits,
-  then run `patchula run acme/my-app`. See [running locally](/guide/local/).
+  then run `patchula run acme/my-app` with your repository name.
 
 ## Run him as a server
 
-<Steps>
+### Connect GitHub
 
-1. ### Connect GitHub
+Follow the [server setup checklist](/guide/server/#set-up-a-server). If you
+already run a server, check its [allowlists](/server/settings/#settings) and
+give the App access to the repository. By default, GitHub's installation
+webhook queues a run even if `patchula.pkl` was already there.
 
-   Follow the [server setup guide](/guide/server/#set-up-a-server) to create the App,
-   install it on one repository and deploy. The container includes the Count and
-   installs the tools it needs.
+### Check the dashboard
 
-2. ### Add a config
+Open **Count Patchula's dependency dashboard** in the repository's issues.
+Look for open PRs, pending updates and lookup failures. The default
+[24-hour release-age wait](/guide/lookup-policy/#the-release-age-wait) can
+leave a first run with no PRs.
 
-   Check that the App can access the repository and the server allows it.
-   Create `patchula.pkl` at the repository root.
-
-   ```pkl
-   amends "PatchulaConfig.pkl"
-   ```
-
-   That is a complete config. Commit it to the default branch when you're
-   ready for the Count to open pull requests. The push triggers a run.
-   If the file is already there, the next push or [scheduled sweep](/server/events/#quiet-sweeps) can start the run.
-
-3. ### Check the dashboard
-
-   Open **Count Patchula's dependency dashboard** in the repository's
-   issues. Look for open PRs, pending updates and lookup failures. The
-   [defaults](/guide/configuration/#defaults) include a 24-hour wait for
-   ordinary releases, so a first run can finish without opening a PR.
-
-   Tick **Re-check this repository** to request another run. If the box
-   stays ticked, check [webhook delivery and the queue](/server/events/).
-
-</Steps>
-
-To add another repository, give the App access, check the server's
-[allowlists](/server/settings/) and commit the config there too. You can also
-[start a server run from your terminal](/server/remote/).
+Tick **Re-check this repository** or [start a run from your terminal](/server/remote/).
+If the box stays ticked, check [webhook delivery and the queue](/server/events/).
 
 ## Where to go next
 

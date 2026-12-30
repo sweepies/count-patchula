@@ -94,16 +94,19 @@ or an `only` or `exclude` filter keeps that repository away from it. See
 ### One other Maven repository fails every lookup {#maven-repositories}
 
 Maven and Gradle lookups use Maven Central, Google's Maven repository and the
-Gradle Plugin Portal. If any build file names another repository, every lookup
-for that build system fails with a warning naming it, since an artifact could be
-shadowed there. See [package registries](/guide/sources/#package-registries).
+Gradle Plugin Portal. An extra repository can serve a different artifact
+under the same name and version. If the Count can't tell which one the build
+would use, he stops all lookups for that build system. Check the warning for
+the [repository declaration](/ecosystems/java/#registry) that caused it.
 
 ### Registry credentials are operator settings {#registry-credentials}
 
 Move `hostRules` credentials to [`registries`](/guide/private-registries/) in
 the operator settings, keyed by URL prefix. A repository config can't name a
-credential. A repository that commits explicit credential settings is refused
-with no lookups or branches. Lockfile tools get an entry's credentials only with
+credential. A committed registry credential stops all lookups and branch
+updates for the repository. Examples include a literal `_authToken` in
+`.npmrc` and a literal `npmAuthToken` in `.yarnrc.yml`.
+Lockfile tools get an entry's credentials only with
 `tools = true`, and any repository given them can fetch through them by naming
 that registry.
 
@@ -312,8 +315,9 @@ Berry stays with Yarn. Format v1 npm locks are refused until you run
 
 ### Lockfiles that need repository or package code are refused {#refused-lockfiles}
 
-The Count never runs code chosen by a repository or its packages, so some
-updates Renovate would make are skipped with a reason.
+The Count runs as one user with access to shared caches and credentials.
+Build scripts and plugins would inherit that access, so he skips updates
+that require running code from a repository or its packages.
 
 - `packages.lock.json`, `Pipfile.lock` and `poetry.lock` are never regenerated.
 - Native npm and Yarn Berry locks are refused when they involve git, forge or

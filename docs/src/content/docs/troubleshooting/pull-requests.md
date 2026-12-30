@@ -30,7 +30,8 @@ release named in the publisher's advisory gets priority at any severity.
   product and tag requirements](/guide/security/#container-image-releases)
   and any lookup warnings.
 - For a **package inside the image**, check the proposed update's
-  `image.state` and `image.fixed`.
+  `image.state` and `image.fixed`. If a high or critical fix appears only
+  in `image.fixed`, check whether [`security.apply` excludes the update](/guide/security/#read-an-image-comparison).
 
 A nonempty `fixes` list on the update means it received security priority, even
 if you disabled the label with `security.label = ""`. A batch PR has no

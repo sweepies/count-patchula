@@ -117,16 +117,9 @@ with `--with-all-dependencies --minimal-changes`.
   target for one resolution, restores the manifest, and resolves again, which
   keeps the locked version and writes the original constraint back into the
   lock. The manifest in the PR is untouched.
-- The version the update starts from is the one the lockfile records for the
-  manifest's own dependency (for Cargo, the crates.io edge of the manifest's
-  package, or of every member for a workspace root; not another version of the
-  same crate locked for a dependent, a path dependency outside the workspace or
-  a git dependency), and the
-  new lock must record the target or nothing is published. A workspace root's
-  members are read from the manifests in the scan. A virtual root (a
-  `[workspace]` with no `[package]`) with none of them there has no locked
-  version for its dependencies and gets no lock-only update; a root with its own
-  `[package]` always counts that package's dependencies, members or not.
+- The Count starts from the version locked for the manifest's own dependency.
+  He publishes the update only if the new lock records the target. See
+  [how Cargo workspace members are matched](/ecosystems/rust/#lockfile).
 - Without a committed lockfile there is nothing to change, so the release is
   not an update.
 
@@ -141,23 +134,6 @@ only the pins of the tools it runs, so a malformed pin for another tool fails
 only the lockfiles that tool regenerates. When the repository leaves a
 tool unpinned, the runner uses the version in
 [`defaults.toml`](https://github.com/sweepies/count-patchula/blob/main/crates/tools/src/lockfiles/defaults.toml).
-
-| Tool | Default |
-|---|---|
-| Node | 26.14.0 |
-| aube | 2.11.3 |
-| Yarn | 4.19.0 (Berry) |
-| Bun | 1.4.5 |
-| Rust | 1.100.1 |
-| Go | 1.27.4 |
-| Terraform | 1.17.3 |
-| Python, uv | 3.15.2, 0.13.13 |
-| Helm | 4.3.2 |
-| Pkl | 0.33.1 |
-| Ruby | 4.0.10 |
-| PHP, Composer | 8.5.8, 2.10.3 |
-| APM | 1.0.0 |
-| gh-actions-lock | 0.5.1 |
 
 ## Running the tools
 

@@ -54,9 +54,9 @@ method, coverage and notes.
 - **Real lockfiles, regenerated fast** — Committed
   [lockfiles](https://count-patchula.sweepy.dev/guide/lockfiles/) are rebuilt
   with each ecosystem's real tool without running repository or install
-  scripts. JavaScript locks (npm, pnpm, Yarn Classic, `aube-lock.yaml`) go
-  through [aube](https://aube.sh), 10–30× faster than the stock package
-  managers.
+  scripts. For npm, pnpm and Yarn Classic, the Count defaults to
+  [aube](https://count-patchula.sweepy.dev/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic)
+  for faster lockfile updates.
 - **Typed configuration** — Policy is written in [Pkl](https://pkl-lang.org)
   against a published schema, so a typo is an error with a file and line number.
 - **Careful defaults** — Exact pins or locked ranges, digest-pinned actions and

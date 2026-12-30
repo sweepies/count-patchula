@@ -42,7 +42,22 @@ This checklist runs the [container image](/server/deployment/#container-image). 
 
 4. **Route HTTPS to the server.** Point your reverse proxy at port 8080 so GitHub's deliveries reach `POST /webhook`.
 5. **[Check readiness](/server/monitoring/#health-check).** `GET /readyz` answers 200 once the settings are valid, the cache works and every allowed installation can mint a token. It needs at least one allowed installation.
-6. **[Opt in a repository](/getting-started/#add-a-config).** Commit `patchula.pkl` to its default branch. The push triggers a run. Check that GitHub received a `202` for the delivery and look for the [dashboard](/guide/dashboard/) in the repository's issues. If the config was already there, the next push or scheduled sweep picks it up. Sweeps run hourly by default.
+6. **Opt in a repository.** Commit a file named `patchula.pkl` at the root of
+   the default branch. Use this one line for the default policy.
+
+   ```pkl
+   amends "PatchulaConfig.pkl"
+   ```
+
+   The push queues a run. If the file already exists, granting the App
+   access also queues a run by default. Check for a `202` response in
+   GitHub's webhook deliveries and look for the [dashboard](/guide/dashboard/)
+   in the repository's issues.
+
+   If you installed the App before the webhook was reachable, the server
+   [requests redelivery](/server/events/#recovering-missed-deliveries) at
+   startup for eligible failures. The next push or [scheduled sweep](/server/events/#quiet-sweeps)
+   can also pick up the repository. Sweeps run hourly by default.
 
 ### Customize the settings
 

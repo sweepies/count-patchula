@@ -31,8 +31,9 @@ defaults {
 }
 ```
 
-Amending a list or block, as in `labels { ... }`, adds to the defaults.
-Assigning `= new Listing { ... }` replaces them.
+Amending an existing list, as in `defaults { labels { "bot" } }`, adds to it.
+In a [rule's `apply` block](/guide/rules/#replacing-and-clearing-values),
+assign a new list with `labels = new Listing { "bot" }`.
 
 The schema does not have to be committed. When the Count evaluates a config he
 supplies `PatchulaConfig.pkl` himself. Vendor it for completion in an editor;

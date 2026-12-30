@@ -84,8 +84,11 @@ raise `waitHours`. Security fixes are exempt from it.
 
 - A field left at `null` in `apply` changes nothing, so a later rule cannot
   use `null` to clear an earlier value.
-- Any other value replaces the earlier one. Lists such as `labels` and
-  `windows` are replaced whole, and an empty list clears them.
+- In `defaults`, `labels { "bot" }` appends to the existing list. In a new
+  rule's `apply`, `labels`, `windows` and `bodyNotes` start at `null`. Assign
+  a list with `labels = new Listing { "frontend" }`.
+- Each value you set in a rule replaces the previous value, including whole
+  lists. For example, `windows = new Listing {}` clears earlier schedule windows.
 - `group = ""` forces a separate PR.
 - Writing `rules { ... }` appends your rules after the built-in ones.
   Assigning `rules = new Listing { ... }` removes the built-in rules.

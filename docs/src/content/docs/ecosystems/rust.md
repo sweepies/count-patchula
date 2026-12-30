@@ -38,6 +38,17 @@ Check these causes of failed lookups.
 
 ## Changes to Cargo.lock {#lockfile}
 
+For an [in-range update](/guide/lockfiles/#in-range-updates), the Count looks
+up the crate version that the package depends on directly in `Cargo.lock`.
+He ignores versions used only by other dependents, Git dependencies and path
+dependencies outside the workspace.
+
+For a declaration in `[workspace.dependencies]`, the Count checks the crates.io
+dependencies of every member whose manifest he scanned. A root with a
+`[package]` section counts its own dependencies too. A virtual root has a
+`[workspace]` section and no `[package]`. If the scan finds no members there,
+the Count has no locked version to update.
+
 A Cargo update across a semver-incompatible boundary, such as `0.22` to `0.23`
 or `1.x` to `2.x`, adds a second entry beside the old one, because other crates
 may still require it. The Count runs `cargo update --workspace` for it, which

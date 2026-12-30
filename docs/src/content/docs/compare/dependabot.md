@@ -77,7 +77,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | `versioning-strategy` | `apply { versions = "exact" \| "preserve" \| "widen" }` |
 | `open-pull-requests-limit` | `prs { concurrent }` (default 10) |
 | `rebase-strategy` | `prs { rebase = "conflicts" \| "behind" }` |
-| `labels` | `defaults { labels { ... } }` or `apply { labels { ... } }` |
+| `labels` | Append with `defaults { labels { "bot" } }` or [replace the list in a rule](/guide/rules/#replacing-and-clearing-values) with `apply { labels = new Listing { "frontend" } }` |
 | `commit-message` `prefix` | `defaults { commitPrefix = "..." }` or `apply { commitPrefix = "..." }` |
 | `registries` | Operator [`registries`](/guide/private-registries/) in the server settings file |
 | Auto-merge workflow | `apply { merge = true }` |

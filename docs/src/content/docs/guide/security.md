@@ -15,8 +15,8 @@ the finding decide which updates get security priority.
 | The application release named in the image publisher's advisory | Any severity |
 | An OS package or library inside an image, identified through its SBOM | High or critical |
 
-A single qualifying fix puts the whole update under `security.apply`. An image
-update that fixes only moderate, low or unrated package advisories keeps its
+By default, a single qualifying fix puts the whole update under `security.apply`.
+An image update that fixes only moderate, low or unrated package advisories keeps its
 ordinary group, wait, schedule and PR limits. For example, a moderate advisory
 for the application moves a tag update ahead of the queue, while a moderate
 fix in a bundled library alone leaves it in the queue. See
@@ -250,10 +250,11 @@ advisories, and flags newly introduced advisories. The Count combines
 duplicate records before counting fixes. The report keeps package versions,
 platforms and individual OSV IDs in `image.fixed`.
 
-Only a confirmed, active high or critical OSV record can give a rebuild
-security priority on its own. Disabling updates or digests in
-`security.apply` or excluding the tag with `permitted` still allows the
-comparison to appear.
+When the SBOM is the only evidence of a fix, a confirmed, active high or
+critical OSV advisory can give the update [security priority](#which-fixes-get-priority).
+If `security.apply` disables updates or digests, or its `permitted` filter
+excludes the target tag, the update stays routine. The Count still reports
+the comparison and leaves the ordinary schedule, group and PR limits in place.
 
 | State | Meaning |
 |---|---|
