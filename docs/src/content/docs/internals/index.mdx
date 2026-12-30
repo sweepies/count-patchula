@@ -5,7 +5,19 @@ description: How the Count is put together, for people working on him.
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
+## Find the code
 
+| To trace | Start in `crates/` | Read |
+|---|---|---|
+| A webhook into the queue | `server/src/webhook.rs`, `cache/src/queue.rs` | [Webhooks and scheduling](/server/events/) |
+| A queued batch or the scheduled sweep | `server/src/runtime.rs` | [Engine](/internals/engine/) |
+| Why a sweep skipped or ran a repository | `engine/src/sweep.rs`, `engine/src/probe.rs` | [Quiet sweeps](/internals/engine/#quiet-sweeps) |
+| Reading files and extracting dependencies | `engine/src/repository.rs`, `engine/src/file_extraction.rs`, `manager/src/` | [Reading a repository](/internals/engine/#reading-a-repository) |
+| Choosing versions | `engine/src/lookup.rs`, `datasource/src/`, `lookup/src/` | [Catalogs and advisories](/internals/engine/#catalogs-and-advisories) |
+| Publishing and cleaning up branches and PRs | `engine/src/write.rs`, `update/src/` | [Branch write path](/internals/engine/#branch-write-path) |
+| Regenerating a lockfile | `tools/src/lockfiles.rs`, `mise-run/src/` | [Running lockfile tools](/internals/tools/) |
+| Polling shared catalogs | `server/src/poller.rs`, `engine/src/poll.rs`, `cache/src/watch.rs` | [Poller](/internals/scheduler/) |
+| Remote commands and the public API | `server/src/remote.rs`, `server/src/public.rs` | [Remote commands](/server/remote/), [Repository API](/server/api/) |
 
 ## Follow one run
 

@@ -5,7 +5,7 @@ description: "Run the server in a container, on Railway or as a systemd service.
 
 import { Steps } from "@astrojs/starlight/components";
 
-Prepare the [App credentials and settings](/server/settings/) first. Choose a [container](#container-image), [Railway](#hosting-on-railway) or [systemd](#systemd). After startup, check [readiness](/server/monitoring/).
+Follow the [setup checklist](/guide/server/#set-up-a-server) for a first install. This page covers the [container](#container-image) in detail, [Railway](#hosting-on-railway) and [systemd](#systemd).
 
 ## Container image
 
@@ -20,7 +20,8 @@ The tags are each release's version without the `v`, and `latest`. A
 prerelease, which comes before each release, is tagged with its own version,
 such as `X.Y.Z-rc.1`, and `rc`, which always points at the newest prerelease;
 it moves neither `latest` nor `X.Y.Z`. There are no minor, major or edge tags,
-so pin the version and upgrade on purpose.
+so pin the version and upgrade on purpose. Read
+[rolling back](/guide/server/#look-after-the-cache) before you upgrade.
 
 The image is built with [apko](https://github.com/chainguard-dev/apko) from
 [Wolfi](https://wolfi.dev) packages. It holds `patchula`, `git`, `curl` and
@@ -59,23 +60,15 @@ must be writable by user 10001.
 | `PATCHULA_TOOLS_DIR` | `/var/lib/patchula/tools` |
 | `RUSTUP_HOME` | `/var/lib/patchula/rustup` |
 
-The credentials have no default. Mount your [settings](/server/settings/#settings) file over
-`/etc/patchula/settings.pkl`, or point `PATCHULA_SETTINGS` at another path.
+The [container command](/guide/server/#set-up-a-server) mounts the required
+credentials. To use a different settings file, [mount it over the image's
+default](/guide/server/#customize-the-settings) or point `PATCHULA_SETTINGS`
+at another path. To add a Docker health check, include these options before
+the image name.
 
 ```sh
-docker run --detach --name patchula \
-  --publish 127.0.0.1:8080:8080 \
-  --stop-timeout 75 \
-  --health-cmd 'curl --fail --silent --output /dev/null http://127.0.0.1:8080/healthz' \
-  --health-start-period 30s \
-  --volume patchula:/var/lib/patchula \
-  --volume /etc/patchula/settings.pkl:/etc/patchula/settings.pkl:ro \
-  --volume /etc/patchula/app.pem:/run/secrets/app.pem:ro \
-  --volume /etc/patchula/webhook-secret:/run/secrets/webhook-secret:ro \
-  --env PATCHULA_APP_ID=12345 \
-  --env PATCHULA_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem \
-  --env PATCHULA_WEBHOOK_SECRET_FILE=/run/secrets/webhook-secret \
-  ghcr.io/sweepies/count-patchula:X.Y.Z
+--health-cmd 'curl --fail --silent --output /dev/null http://127.0.0.1:8080/healthz' \
+--health-start-period 30s
 ```
 
 The mounted secret files must be readable by user 10001. To pass the values
@@ -146,7 +139,8 @@ seconds, so it would never sleep, and one that did would miss its sweeps.
 
 ## systemd
 
-Install mise for the service user, on the `PATH` in
+The server needs a settings file here. One line, `amends "PatchulaSettings.pkl"`,
+keeps the defaults. Install mise for the service user, on the `PATH` in
 `/etc/patchula/environment`; the server needs it like any
 [runner](/installation/#what-the-runner-needs).
 

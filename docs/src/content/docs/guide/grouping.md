@@ -23,7 +23,22 @@ rules {
 }
 ```
 
-The exception comes last because a later rule replaces an earlier value. With the default branch prefix, ordinary updates use `patchula/eslint` and majors use `patchula/major-eslint`. Preview the [branch names](/guide/pull-requests/#branch-names) with `patchula run --dry-run --dir .`.
+The exception comes last because a [later rule replaces an earlier value](/guide/rules/#precedence). With the default branch prefix, ordinary updates use `patchula/eslint` and majors use `patchula/major-eslint`. Preview the [branch names](/guide/pull-requests/#branch-names) with `patchula run --dry-run --dir .`.
+
+## Groups and security updates
+
+An update with [security priority](/guide/security/#which-fixes-get-priority)
+leaves its group by default, because `security.apply` sets `group = ""`. It gets
+its own PR, so a fix does not wait on the rest of the group. You can keep fixes in
+their groups.
+
+```pkl
+security {
+  apply { group = null }
+}
+```
+
+The rest of `security.apply` stays in effect.
 
 ## When dependencies already move together
 

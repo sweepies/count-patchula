@@ -65,8 +65,9 @@ has no committed lockfile for the declaration, he updates the manifest alone.
 ### Partial versions and `latest`
 
 A partial version such as `3` or `3.0`, `latest` and `lts` leave the release to
-mise, and `mise.lock` records the one it picked. The Count updates from that
-version:
+mise, and `mise.lock` records the one it picked. These declarations default to
+`versions = "preserve"`, whatever `defaults.versions` says. The Count updates
+from the locked version.
 
 | Declared | Locked | New release | What changes |
 |---|---|---|---|
@@ -83,7 +84,7 @@ Without an entry he does not know which release is installed, so commit a
 releases the declaration allows. `.tool-versions` has no lockfile, so partial
 versions there become exact ones.
 
-To pin these tools instead, set `exact` in a rule:
+To pin these tools instead, set `exact` in a [rule](/guide/rules/#precedence).
 
 ```pkl
 rules {

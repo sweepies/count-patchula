@@ -58,8 +58,7 @@ method, coverage and notes.
   through [aube](https://aube.sh), 10–30× faster than the stock package
   managers.
 - **Typed configuration** — Policy is written in [Pkl](https://pkl-lang.org)
-  against a published schema, so a typo is an error with a file and line number
-  rather than a silently ignored key.
+  against a published schema, so a typo is an error with a file and line number.
 - **Careful defaults** — Exact pins or locked ranges, digest-pinned actions and
   container images, a 24-hour release-age wait, verified GitHub-signed commits,
   and auto-merge off by default (beyond reference data such as CA bundles).
@@ -82,41 +81,48 @@ method, coverage and notes.
 
 ## Get started
 
-**We recommend the [GitHub App server](https://count-patchula.sweepy.dev/guide/server/).**
-One process keeps caches warm, shares work across repositories and acts on
-dashboard and PR checkboxes between scheduled runs. The Count renews his
-own GitHub tokens and installs the lockfile tools he needs.
+### Try the CLI
 
-[Set up the server](https://count-patchula.sweepy.dev/guide/server/#set-up-a-server)
-on your own host or [Railway](https://count-patchula.sweepy.dev/server/deployment/#hosting-on-railway).
-Each release includes a [container image](https://count-patchula.sweepy.dev/server/deployment/#container-image)
-for linux/amd64 and linux/arm64.
+Install the CLI, sign in with the GitHub CLI and run a read-only lookup in your
+checkout.
 
-Invite the Count into a repository with `patchula.pkl`:
+```sh
+mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
+gh auth login
+patchula lookup --default-config
+```
+
+He lists available updates and leaves your files and GitHub as they are. A
+`PATCHULA_TOKEN` with read access works in place of `gh auth login`. See
+[installation](https://count-patchula.sweepy.dev/installation/) for other ways
+to install, and [getting started](https://count-patchula.sweepy.dev/getting-started/#try-the-cli)
+to preview the pull requests with a dry run.
+
+### Run him for real
+
+- **[GitHub App server](https://count-patchula.sweepy.dev/guide/server/#set-up-a-server)
+  (recommended).** One process on your own host or
+  [Railway](https://count-patchula.sweepy.dev/server/deployment/#hosting-on-railway)
+  keeps caches warm, shares work across repositories and acts on dashboard and
+  PR checkboxes. It needs no local CLI. Each release includes a
+  [container image](https://count-patchula.sweepy.dev/server/deployment/#container-image)
+  for linux/amd64 and linux/arm64.
+- **[GitHub Action](https://count-patchula.sweepy.dev/guide/github-actions/).**
+  Scheduled runs without a service to host.
+- **[Local CLI](https://count-patchula.sweepy.dev/guide/local/).** One-off runs
+  from your terminal.
+
+Invite the Count into a repository with `patchula.pkl`.
 
 ```pkl
 amends "PatchulaConfig.pkl"
 ```
 
-That is a complete config. Once the App has access, push the file to the
-default branch to trigger a run. Look for the dependency dashboard in the
-repository’s issues. You can also [run commands on the server](https://count-patchula.sweepy.dev/server/remote/)
-from your terminal.
-
-### Try the CLI
-
-To preview the changes before you deploy, save `patchula.pkl` in your
-checkout, sign in with the GitHub CLI and run the preview.
-
-```sh
-mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
-patchula run --dry-run --dir .
-```
-
-See [installation](https://count-patchula.sweepy.dev/installation/) for other
-ways to install the CLI and [getting started](https://count-patchula.sweepy.dev/getting-started/#open-pull-requests)
-to publish changes. The [GitHub Action](https://count-patchula.sweepy.dev/guide/github-actions/)
-can run the Count on a schedule if you don’t want to host a service.
+That is a complete config. Commit it to the default branch when you're ready
+for [pull requests](https://count-patchula.sweepy.dev/getting-started/#open-pull-requests).
+With the server, the push triggers a run. Look for the dependency dashboard in
+the repository's issues. A first run can finish without opening a PR, since
+ordinary releases wait 24 hours.
 
 ## Coming from Renovate
 

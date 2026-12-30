@@ -7,25 +7,35 @@ Expand the error on the [dashboard](/guide/dashboard/) and find the first failin
 
 ## Identify the cause
 
-| Symptom | Next check |
-|---|---|
-| The tool or command is unexpected | Match the committed file to [the lockfile command](/guide/lockfiles/#tools-by-lockfile). Check [repository pins and defaults](/guide/lockfiles/#which-tool-version). |
-| Lookup worked, but the tool gets a 401 or 403 | Check the operator's [`tools` setting and allowed installations](/guide/private-registries/#private-registries-in-lockfile-tools). |
-| The tool finished, but the result was rejected | Check [result verification](/guide/lockfiles/#checking-the-result) and the [ecosystem's lockfile rules](/ecosystems/overview/). |
-| The same refusal returns every run | Find the format or declaration below. A retry alone cannot change the repository. |
-| Only the scheduled refresh is missing | Check that a rule [turns it on](/guide/lockfile-maintenance/), [when it runs](/guide/lockfile-maintenance/#when-it-runs) and whether it already ran since the last window opened. |
+| Symptom | Likely cause | Action |
+|---|---|---|
+| The reason begins `lockfile pending` | The update sits beside a lock the Count does not regenerate | Find the lock [below](#what-is-refused) |
+| The tool or command is unexpected | Another committed lockfile, `lockfiles.npmEngine` or a repository pin | Check [the lockfile command](/guide/lockfiles/#tools-by-lockfile) and [pins and defaults](/guide/lockfiles/#which-tool-version) |
+| Lookup worked, but the tool gets a 401 or 403 | The tool has no registry credentials | Check the operator's [`tools` setting and allowed installations](/guide/private-registries/#private-registries-in-lockfile-tools) |
+| The tool finished, but the result was rejected | The new lock does not record the requested update | Check [result verification](/guide/lockfiles/#checking-the-result) and the [ecosystem's lockfile rules](/ecosystems/overview/) |
+| A transitive security fix fails in npm, though other updates use aube | Lockfile-only fixes in `package-lock.json` always use npm | Check the npm refusals below and whether a dependent or an `overrides` entry [blocks the fix](/guide/lockfiles/#lockfile-only-packages) |
+| The same refusal returns every run | A format or declaration the Count refuses | Change the repository as below. A retry alone cannot help |
+| Only the scheduled refresh is missing | Maintenance is off or not due | Check that a rule [turns it on](/guide/lockfile-maintenance/), [when it runs](/guide/lockfile-maintenance/#when-it-runs) and whether it already ran since the last window opened |
 
-After fixing the cause, preview with `patchula apply --dry-run` in the checkout or request a [repository recheck](/guide/dashboard/#checkboxes) after the fix lands.
+After the fix lands, request a [repository recheck](/guide/dashboard/#checkboxes). Local dry runs show manifest edits and skip lockfile regeneration.
 
 ## What is refused
 
 Some locks cannot be regenerated without running code a dependency chose.
 The update that needs one is skipped, with the reason on the dashboard and in
-the run report, and lockfile maintenance is held the same way. The reason
+the run report. Lockfile maintenance is held the same way. The reason
 stands until the repository changes; no pull request is opened or updated
 with a stale lock.
 
-- **npm and Yarn Berry git dependencies.** npm (with `npmEngine = "npm"`) and
+- **`bun.lockb`.** The Count supports Bun's text lockfile. If the reason reads
+  `lockfile pending: unsupported lockfile format`, migrate the project from
+  binary `bun.lockb` to text `bun.lock`.
+- **`gradle.lockfile`.** Gradle dependency locking needs the build itself. The
+  reason reads `lockfile pending: unsupported lockfile format:
+  gradle.lockfile`. Make the update by hand and refresh the locks with your
+  Gradle build.
+- **npm and Yarn Berry git dependencies.** npm (with `npmEngine = "npm"`, or for
+  a transitive security fix in `package-lock.json`) and
   Yarn pack a git dependency to prepare it, which runs its `prepare` and pack
   scripts whatever `--ignore-scripts` or `enableScripts` say. The update is
   refused when any `package.json` in the repository, its `overrides` or

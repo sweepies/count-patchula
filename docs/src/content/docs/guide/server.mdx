@@ -3,7 +3,7 @@ title: "GitHub App server"
 description: "Run patchula serve as a GitHub App: webhooks, scheduled sweeps, dashboard actions, the repository API and remote commands."
 ---
 
-Run `patchula serve` once for all the repositories you maintain. The
+Run one `patchula serve` for all the repositories you maintain. The
 server signs in as your GitHub App and renews installation tokens for you.
 You can manage updates from GitHub and leave the lockfile tools on the server.
 
@@ -21,24 +21,43 @@ You can manage updates from GitHub and leave the lockfile tools on the server.
 
 ## Set up a server
 
-1. **Choose a host.** You need an always-on process, persistent storage
-   and a public HTTPS address. Use the [container image](/server/deployment/#container-image)
-   on your own host or [Railway](/server/deployment/#hosting-on-railway).
-   You can also run the binary with [systemd](/server/deployment/#systemd).
-2. **[Create the GitHub App](/server/app/).** Set its webhook URL to
-   `https://patchula.example.com/webhook`, replacing the hostname with
-   yours. Install it on the repositories you want to maintain.
-3. **[Configure the server](/server/settings/).** Supply the App ID,
-   private key and webhook secret. Check which installations and
-   repositories the settings allow. Repositories with `patchula.pkl`
-   on the default branch can receive PRs once the server starts.
-4. **[Deploy](/server/deployment/) and [check readiness](/server/monitoring/).**
-   The binary listens on `127.0.0.1:8080` by default. The container listens
-   on `0.0.0.0:8080`. Route GitHub's HTTPS deliveries to `POST /webhook`.
-5. **[Opt in a repository](/getting-started/#add-a-config).** Commit
-   `patchula.pkl` to its default branch. Check that GitHub received a
-   `202` for the push and look for the [dashboard](/guide/dashboard/) in
-   the repository's issues.
+This checklist runs the [container image](/server/deployment/#container-image). You need a host that stays on, persistent storage and a public HTTPS address. You can also deploy to [Railway](/server/deployment/#hosting-on-railway) or run the binary under [systemd](/server/deployment/#systemd).
+
+1. **[Create the GitHub App](/server/app/)** and install it on the repositories you want to maintain. Set its webhook URL to `https://patchula.example.com/webhook`, replacing the hostname with yours.
+2. **Gather the credentials.** You need the App ID, a private key and the webhook secret. Save the key and secret at the paths below, readable by user 10001. Replace `12345` with your App ID.
+3. **Start the container.** The volume holds the cache, queue and tools. By default the server can manage every repository the App can see. To restrict access, [customize the settings](#customize-the-settings) before starting it.
+
+   ```sh
+   docker run --detach --name patchula \
+     --publish 127.0.0.1:8080:8080 \
+     --stop-timeout 75 \
+     --volume patchula:/var/lib/patchula \
+     --volume /etc/patchula/app.pem:/run/secrets/app.pem:ro \
+     --volume /etc/patchula/webhook-secret:/run/secrets/webhook-secret:ro \
+     --env PATCHULA_APP_ID=12345 \
+     --env PATCHULA_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem \
+     --env PATCHULA_WEBHOOK_SECRET_FILE=/run/secrets/webhook-secret \
+     ghcr.io/sweepies/count-patchula:@@version@@
+   ```
+
+4. **Route HTTPS to the server.** Point your reverse proxy at port 8080 so GitHub's deliveries reach `POST /webhook`.
+5. **[Check readiness](/server/monitoring/#health-check).** `GET /readyz` answers 200 once the settings are valid, the cache works and every allowed installation can mint a token. It needs at least one allowed installation.
+6. **[Opt in a repository](/getting-started/#add-a-config).** Commit `patchula.pkl` to its default branch. The push triggers a run. Check that GitHub received a `202` for the delivery and look for the [dashboard](/guide/dashboard/) in the repository's issues. If the config was already there, the next push or scheduled sweep picks it up. Sweeps run hourly by default.
+
+### Customize the settings
+
+The image ships a settings file with empty allowlists. To set an allowlist or change the schedule, create a [settings file](/server/settings/#settings) and add this option to the container command before the image name.
+
+```sh
+--volume /etc/patchula/settings.pkl:/etc/patchula/settings.pkl:ro
+```
+
+## Look after the cache
+
+Give each server its own cache directory on persistent storage. A second server on the same directory refuses to start.
+
+- **Lost state.** Branches, PRs and dashboards live on GitHub, so an empty cache recovers from them at the next sweep with full runs. It loses queued work that GitHub already saw accepted, the [repository API](/server/api/) records until repositories run again, and downloaded tools. An [offline host](/server/deployment/#offline-hosts) needs its tool store filled again.
+- **Rolling back a release.** A newer release can migrate the database, and an older one refuses a newer schema and fails to start. Stop the server and copy the volume before you upgrade. To roll back, restore that copy or start with an empty volume. A restored copy can repeat work that was queued when you took it.
 
 ## Use the server from your terminal
 

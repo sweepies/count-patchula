@@ -5,10 +5,11 @@ description: "Update workflow and action references, tool inputs and actions.loc
 
 To schedule the Count in a workflow, see [Run with GitHub Actions](/guide/github-actions/). This page covers the dependencies he updates inside workflows.
 
-Workflow steps, reusable workflows, job containers, services and composite
-action steps, found through the file's YAML structure. `run:` text, even a
-line in it that looks like a step, expressions and local `./` actions are
-ignored.
+The Count updates workflow steps, reusable workflows, job containers, services
+and composite action steps, found through the file's YAML structure. He ignores
+`run:` text (even a line that looks like a step), expressions and local `./`
+actions.
+
 Actions and images are pinned to digests by default, keeping the version in a
 comment. A SHA pin with a version comment (`@8e5e7e5... # v4.2.2`) upgrades
 both. The pin is named by the tag its commit carries in the action's tag
@@ -88,22 +89,6 @@ custom extractor can track them; a matrix of one version is better kept in a
 version file. An expression that reads no matrix key, and a matrix built by
 one (`${{ fromJSON(...) }}`), is not listed.
 
-## actions.lock {#actions-lock}
-
-A repository keeping `.github/workflows/actions.lock` (made by `gh
-actions-lock`) gets it regenerated in the same commit as an update to an
-action in a workflow the lockfile lists; if it cannot be regenerated, the
-update is held with the reason rather than opening a PR whose lock would be
-stale. [Lockfile maintenance](/guide/lockfile-maintenance/) also
-relocks the refs that moved upstream in the workflows it lists. The Count
-never adds a workflow or an action to the lockfile, and repositories without
-the file (and workflows it does not list) are unchanged. In a listed workflow he adds no new step-level SHA pin, since
-the lockfile is the pin; an existing pin still upgrades, and reusable
-workflows still pin. See
-[the lockfile run](#lockfile) for how the tool is
-invoked and [the departure](/renovate/departures/#actions-lock-pinning) for
-why pinning differs there.
-
 ## Forgejo and Gitea Actions
 
 Workflows in `.forgejo/workflows/` and `.gitea/workflows/` at the repository
@@ -132,10 +117,24 @@ a branch ref such as `@main` on a forge is left alone. Runner labels in
 `.forgejo/` and `.gitea/` workflows name the instance's own runners, so they
 are not updated.
 
-## Verifying actions.lock with gh-actions-lock {#lockfile}
+## actions.lock {#actions-lock}
 
-The Count keeps the existing coverage of `.github/workflows/actions.lock`.
-`--no-onboard` prevents adding workflows and actions. `--no-narrow` preserves
+A repository can keep `.github/workflows/actions.lock`, made by
+`gh actions-lock`. When the Count updates an action in a listed workflow, he
+regenerates the lock in the same commit. If that fails, the update is held with
+the reason so no PR carries a stale lock.
+[Lockfile maintenance](/guide/lockfile-maintenance/) also relocks refs that
+moved upstream.
+
+He never adds a workflow or action to the lock, and repositories without the
+file are unaffected. In a listed workflow he adds no new step-level SHA pin,
+since the lockfile is the pin. Existing pins still upgrade, and reusable
+workflows still pin. See
+[the departure from Renovate](/renovate/departures/#actions-lock-pinning).
+
+### Coverage and credentials {#lockfile}
+
+The Count keeps the lock's existing coverage. `--no-onboard` prevents adding workflows and actions. `--no-narrow` preserves
 the way refs are written, including SHA pins.
 
 | What changed | What gets relocked |

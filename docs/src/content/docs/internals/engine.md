@@ -250,17 +250,14 @@ return `verification.verified = true` before a ref is published (see
 
 ### Check branch ownership
 
-The writer reads the branch ref and tip, compares the branch against
-the base recorded in the tip and, when the plan might already be present,
-checks the tree. Each commit outside the base must satisfy three conditions.
+Before a rewrite the writer proves the branch is the Count's.
+[Branch ownership](/internals/threat-model/#branch-ownership) defines the
+proof, the [write receipt](/internals/cache/#write-receipts) that can stand in
+for the history and tree reads, and the lease on the ref update.
 
-- The authenticated actor authored it.
-- The bot or GitHub committed it and GitHub verified it.
-- It carries the Count's version and identity trailers.
-
-[Fixups](/guide/pull-requests/#fixup-commits) on top of that history are
-followed down, one parent at a time, to the commit these checks and the plan
-are compared with. The receipt then records the fixup's commit and tree. A
+[Fixups](/guide/pull-requests/#fixup-commits) on top of the Count's history are
+followed down, one parent at a time, to the commit the ownership checks and the
+plan are compared with. The receipt then records the fixup's commit and tree. A
 moved base always takes the full check, which rewrites the branch if the base
 changed a file only the fixups change.
 
@@ -270,13 +267,6 @@ open, the branch is a leftover and is rewritten as a fresh commit on the base.
 Otherwise it is left [tainted](/guide/pull-requests/#tainted-branches).
 The PR offers a take-back action tied to that exact head. Accepting it
 permits a fresh replacement commit with a lease on the observed head.
-See [branch ownership](/internals/threat-model/#branch-ownership).
-
-A [write receipt](/internals/cache/#write-receipts) can replace history
-and tree reads when the inventory is complete and the identity, commit,
-tree and trailers match. The saved tree must cover every relevant plan
-path to prove the edit is already present. Missing paths, incomplete PRs
-or unreadable labels require the full check.
 
 On a moved base, `rebase = "behind"` rebuilds the branch.
 `rebase = "conflicts"` can reuse a matching plan on its older base when

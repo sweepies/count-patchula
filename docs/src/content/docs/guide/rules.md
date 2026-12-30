@@ -3,9 +3,8 @@ title: "Rules and selectors"
 description: "Choose dependencies by file, package, manager or update type and override the defaults in patchula.pkl."
 ---
 
-Rules adjust policy for the dependencies they select. They apply in order, and
-a later rule's values replace an earlier one's, whole lists included. A field
-left at `null` changes nothing.
+Rules adjust policy for the dependencies they select. [Precedence](#precedence)
+explains how they combine with defaults and security overrides.
 
 ```pkl
 rules {
@@ -13,11 +12,6 @@ rules {
     note = "Patch updates merge themselves once checks pass."
     select { updates { "patch" } }
     apply { merge = true }
-  }
-  new Rule {
-    note = "One PR for the eslint family."
-    select { packages { "eslint"; "glob:@eslint/*"; "glob:eslint-plugin-*" } }
-    apply { group = "eslint" }
   }
   new Rule {
     note = "Leave the Kafka compatibility pins alone."
@@ -55,12 +49,88 @@ Both adding a version pin and adding a digest count as `pin`. `lockfile` is
 lockfiles, which is off by default and which
 [only some selectors match](/guide/lockfile-maintenance/#which-rules-apply).
 
+## Precedence
+
+The Count works out policy for each dependency and update type. Later steps
+override earlier ones.
+
+1. **Defaults.** The schema's [`defaults`](/guide/configuration/#defaults),
+   with your amendments.
+2. **Loose declarations.** Runtime constraints (`engines.node`, Terraform
+   `required_version`) and mise tools at a
+   [partial version, `latest` or `lts`](/guide/mise/#partial-versions-and-latest)
+   start at `versions = "preserve"`, whatever `defaults.versions` says.
+3. **Built-in rules.** These fast-track
+   [reference data](/guide/configuration/#reference-data), set `preserve` for
+   npm, Bun, Cargo, pyproject, Bundler and Composer, and turn
+   [lockfile maintenance](/guide/lockfile-maintenance/) off.
+4. **Your rules,** in declaration order. They can change anything above,
+   including pinning a loose declaration with `versions = "exact"`.
+5. **`security.apply`,** for updates with
+   [security priority](/guide/security/#which-fixes-get-priority).
+
+After matching your rules, the Count handles two special cases.
+
+- **Peer dependencies** ignore `versions` from defaults and rules. A peer
+  range [widens at a new major](/guide/versioning/#the-default-depends-on-the-ecosystem),
+  and an exact peer is bumped in place.
+- **Pkl repository groups** apply only when no rule or default has set `group`.
+  See [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies).
+
+A committed [Cargo cooldown](/guide/lookup-policy/#cargos-cooldown) can also
+raise `waitHours`. Security fixes are exempt from it.
+
+### Replacing and clearing values
+
+- A field left at `null` in `apply` changes nothing, so a later rule cannot
+  use `null` to clear an earlier value.
+- Any other value replaces the earlier one. Lists such as `labels` and
+  `windows` are replaced whole, and an empty list clears them.
+- `group = ""` forces a separate PR.
+- Writing `rules { ... }` appends your rules after the built-in ones.
+  Assigning `rules = new Listing { ... }` removes the built-in rules.
+
+### A worked example
+
+```pkl
+defaults {
+  waitHours = 48
+  labels { "bot" } // added to the default "dependencies"
+}
+rules {
+  new Rule {
+    select { packages { "lodash" } }
+    apply {
+      waitHours = 72
+      group = "utils"
+      labels = new Listing { "frontend" }
+    }
+  }
+}
+```
+
+For a direct npm dependency on `lodash`, the built-in npm rule keeps the range
+and your rule sets the wait, group and labels.
+
+| Setting | From defaults | After rules | With security priority |
+|---|---|---|---|
+| `versions` | `exact` | `preserve` (built-in npm rule) | `preserve` |
+| `waitHours` | 48 | 72 | 0 |
+| `group` | unset | `utils` | `""`, its own PR |
+| `labels` | `dependencies`, `bot` | `frontend` | `frontend`, plus `security` |
+| `commitPrefix` | `chore(deps):` | `chore(deps):` | `fix(deps):` |
+
+The `security` label comes from `security.label`. The default `security.apply`
+also clears schedule `windows`. To keep a rule's value for a security fix,
+amend that one field. `security { apply { group = null } }` lets the fix join
+`utils`.
+
 ## What a rule can change
 
 | Field | Effect |
 |---|---|
 | `active` | `false` stops updates for the selected dependencies |
-| `versions` | `exact` pins, `preserve` keeps and shifts ranges (and moves the lockfile alone for releases inside them), `widen` extends ranges to include the new version; the default is `exact`, with a built-in `preserve` rule for npm, Bun, Cargo, pyproject, Bundler and Composer |
+| [`versions`](/guide/versioning/#version-policies) | `exact` pins, `preserve` keeps or shifts ranges, `widen` extends ranges to include the target |
 | `channel` | `stable`, or `lts` for the line the source's catalog marks `lts` |
 | `digest` | `false` opts out of digest pinning |
 | `merge` | allow [auto-merge](/guide/auto-merge/) |

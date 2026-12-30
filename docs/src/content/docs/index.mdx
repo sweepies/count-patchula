@@ -55,7 +55,7 @@ import SpeedBars from "../../components/SpeedBars.astro";
     <LinkButton href="/guide/lockfiles/" variant="minimal" icon="right-arrow">Lockfiles</LinkButton>
   </Card>
   <Card title="Typed configuration" icon="pkl">
-    Policy is written in Pkl against a published schema. Unknown fields are errors with a file and line, not a silently ignored typo.
+    Policy is written in Pkl against a published schema. Unknown fields are errors with a file and line.
 
     <LinkButton href="/guide/configuration/" variant="minimal" icon="right-arrow">Configuration</LinkButton>
   </Card>
@@ -68,26 +68,23 @@ import SpeedBars from "../../components/SpeedBars.astro";
 
 ## What it does
 
-Point the Count at some repositories with a token and a small Pkl file. He reads
-their manifests through the GitHub API, looks up newer versions, and opens one
-pull request per update, each with a regenerated lockfile, release notes and a
-verified commit signed by GitHub.
+The Count reads your repositories' manifests through the GitHub API, looks up
+newer versions and opens one pull request per update, with a regenerated
+lockfile, release notes and a verified commit signed by GitHub. After
+[installing him](/installation/) and [signing in](/guide/local/#tokens), see
+what he finds in your checkout without changing anything.
 
 ```sh
-patchula run --dry-run acme/my-app   # look first
-patchula run acme/my-app             # then for real
+patchula lookup --default-config
 ```
+
+Run him as a [GitHub App server](/guide/server/) (recommended), with
+[GitHub Actions](/guide/github-actions/) or from your [terminal](/guide/local/).
+A one-line `patchula.pkl` opts a repository in with the [default policy](/guide/configuration/#defaults).
 
 ```pkl
 // patchula.pkl
 amends "PatchulaConfig.pkl"
-
-rules {
-  new Rule {
-    select { updates { "patch" } }
-    apply { merge = true }
-  }
-}
 ```
 
 Over 30 ecosystems are supported, from npm and Cargo to Helm, Terraform and Nix

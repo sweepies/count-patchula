@@ -322,8 +322,9 @@ appears.
 The Count rewrites and deletes only branches that are provably his.
 A branch is his when every commit on it since the base its tip records is
 authored by the run's identity, committed by it or GitHub, signed and
-verified, and carries his trailers. A human's commit, an unsigned one, or
-history GitHub cannot compare leaves the branch alone.
+verified, and carries the Count's version and identity trailers. A human's
+commit, an unsigned one, or history GitHub cannot compare leaves the branch
+alone.
 
 [Fixups](/guide/pull-requests/#fixup-commits) on top are looked through: a
 commit whose `Patchula-Fixup` trailer names the branch gives itself up to be
@@ -337,19 +338,6 @@ below the fixups still has to be proven his.
   GitHub refuse the update. He then reads the branch again: a new head that
   is not provably his leaves the branch tainted, and one still his ends
   the run stale.
-- **A branch its merged PR left behind** may hold other people's commits. He
-  rewrites it only when a PR of his own from it merged into the default branch
-  with exactly the head he read and no PR is open on it, so every commit he
-  replaces was merged. A push after the merge changes the head, and the lease
-  covers one made during the run.
-- **Taking a branch back** is the one rewrite that can discard unmerged work.
-  It needs the box in the tainted callout ticked, which anyone who can edit
-  the PR description can do: the repository's own writers, whom this model
-  trusts. The tick names the exact head he found tainted, and the rewrite is
-  leased on that head, so it discards only the commits the person who
-  ticked could see; anything pushed after the tick stays. The PR is read
-  again right before the ref update, so the box must still be ticked for
-  that head when the branch moves.
   - **Full check:** read the branch ref, its tip commit, the compare from
     the recorded base to the tip, and the tree when the plan may already be
     on it.
@@ -367,6 +355,19 @@ below the fixups still has to be proven his.
     decide, a missing one, another identity's, a different tip, an
     incomplete inventory, or a branch whose pull requests or labels the
     inventory could not fully read takes the full check.
+- **A branch its merged PR left behind** may hold other people's commits. He
+  rewrites it only when a PR of his own from it merged into the default branch
+  with exactly the head he read and no PR is open on it, so every commit he
+  replaces was merged. A push after the merge changes the head, and the lease
+  covers one made during the run.
+- **Taking a branch back** is the one rewrite that can discard unmerged work.
+  It needs the box in the tainted callout ticked, which anyone who can edit
+  the PR description can do: the repository's own writers, whom this model
+  trusts. The tick names the exact head he found tainted, and the rewrite is
+  leased on that head, so it discards only the commits the person who
+  ticked could see; anything pushed after the tick stays. The PR is read
+  again right before the ref update, so the box must still be ticked for
+  that head when the branch moves.
 - A branch decided unchanged is not written, so nothing is leased; the
   pull request's fresh read before its edit and auto-merge's pin to the
   head commit still apply.
@@ -423,17 +424,11 @@ library identities for OSV queries only when the SBOM read passed the
 same public-read test. An operator mirror, a covered URL or a request that
 sent credentials keeps those names out of the public advisory service.
 
-The server's [poller](/internals/scheduler/) reads with two kinds of
-identity, both writing the same shared cache the runs read. Public rows are
-read by an engine with no operator entries and GitHub credentials that never
-yield a token, so nothing it reads can carry a credential; a view or listing
-it reads is stored public only when no request sent one, and otherwise
-nothing is stored. A scoped row is read only by its own installation's
-polling engine, built from the same operator entries and installation
-credentials as that installation's batch engine, and only while its scope
-digest matches the row's; no installation's engine ever reads another's
-rows. A repository can add rows the shared poller reads, but only rows it
-could already make its own runs read.
+The server's [poller](/internals/scheduler/#scopes) writes the same shared
+cache the runs read. It reads public rows without any credential, and reads a
+scoped row only through the installation that owns it, so no installation's
+engine reads another's rows. A repository can add rows the shared poller reads,
+but only rows it could already make its own runs read.
 
 Permissions are not part of the scope. The endpoints the cache answers
 without asking GitHub are listed in one place,

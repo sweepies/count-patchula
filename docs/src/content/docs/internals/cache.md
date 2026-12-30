@@ -566,9 +566,7 @@ GraphQL reads resolve the refs currently needed without revalidating the lists.
 ## Watch and input rows
 
 The server records what each repository's answer was computed from, in two
-tables (migration 021, which rebuilt 020's with the poller's columns; 022
-added `published_at`). Only
-the server writes them; the CLI and the Action write none. The
+tables. Only the server writes them; the CLI and the Action write none. The
 [poller](/internals/scheduler/) refreshes catalog and advisory rows, and runs
 read their freshness.
 
@@ -577,10 +575,9 @@ read their freshness.
   published advisories, a git ref, a mutable tag or an image tag, keyed by kind, scope and the key's canonical JSON,
   with a hash of the last content a settle read (`NULL` after a failed
   read). The scope is empty for a row whose answer is the same for every
-  installation, which they all share. Catalogs and OSV queries follow one
-  rule: the read sent no credential and no operator entry of the run's,
-  with or without credentials, or a mirror covers a URL it was read from
-  (for a catalog, a public view; for OSV, the batch and record URLs). An
+  installation, which they all share. A catalog row is public when its
+  [view](#catalog-views-and-release-age) is, and an OSV row follows the same
+  rule over OSV's batch and record URLs. An
   image tag is public when its reads sent no credential: no mirror stands in
   for a registry, and an entry that sends none reads what anyone would.
   Everything else is scoped to the owning installation and a digest of the

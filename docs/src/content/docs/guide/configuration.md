@@ -27,9 +27,12 @@ prs {
   concurrent = 5
 }
 defaults {
-  labels { "dependencies"; "bot" }
+  labels { "bot" } // added to the default "dependencies"
 }
 ```
+
+Amending a list or block, as in `labels { ... }`, adds to the defaults.
+Assigning `= new Listing { ... }` replaces them.
 
 The schema does not have to be committed. When the Count evaluates a config he
 supplies `PatchulaConfig.pkl` himself. Vendor it for completion in an editor;
@@ -76,7 +79,7 @@ A minimal config inherits the [schema defaults](/reference/configuration/).
 | Setting | Default behavior |
 |---|---|
 | Discovery | All managers use their built-in file patterns. |
-| [Versions](/guide/versioning/#version-policies) | npm, Bun, Cargo, pyproject, Bundler and Composer keep ranges and move the lock for in-range releases. Everything else is pinned exactly. |
+| [Versions](/guide/versioning/#the-default-depends-on-the-ecosystem) | Most versions are pinned exactly. npm, Bun, Cargo, pyproject, Bundler and Composer keep ranges. npm peer ranges can widen. Runtime constraints and mise requests such as `3.0`, `latest` and `lts` stay flexible. |
 | Digests | Pin actions (`actionDigests`), images and OCI charts (`imageDigests`). |
 | [Release age](/guide/lookup-policy/) | Wait 24 hours for dated releases. |
 | [Branches](/guide/pull-requests/) | Use `patchula/` and rebase on conflicts. Updates usually get separate PRs. Pins and [Pkl packages](/ecosystems/pkl/#pkl-packages-move-with-their-repositorys-other-dependencies) can share branches. |
@@ -91,7 +94,7 @@ at any depth.
 
 ## Rules
 
-Use [rules and selectors](/guide/rules/) to change policy for matching dependencies. For example, you can [group related packages](/guide/grouping/), choose a [release channel](/guide/lookup-policy/#release-channels) or enable [auto-merge](/guide/auto-merge/).
+Use [rules and selectors](/guide/rules/) to change policy for matching dependencies. [Precedence](/guide/rules/#precedence) explains how defaults, built-in rules, your rules and `security.apply` combine. For example, you can [group related packages](/guide/grouping/), choose a [release channel](/guide/lookup-policy/#release-channels) or enable [auto-merge](/guide/auto-merge/).
 
 [See all fields a rule can change](/guide/rules/#what-a-rule-can-change).
 
@@ -116,7 +119,7 @@ required reviews and branch protection still stop the merge.
 | Ruby | `tzinfo-data`, `public_suffix` |
 | PHP | `composer/ca-bundle` |
 
-The built-in rule comes first, so a rule of your own can change it:
+Your rules [apply after it](/guide/rules/#precedence) and can change it.
 
 ```pkl
 rules {
@@ -129,10 +132,10 @@ rules {
 ```
 
 :::caution
-Assigning `rules = new Listing { ... }` replaces the whole list, the built-in
-rules included: this one, the `preserve` default for npm, Bun, Cargo, pyproject,
-Bundler and Composer, and the one that keeps
-[lockfile maintenance](/guide/lockfile-maintenance/) off.
+Assigning `rules = new Listing { ... }` [removes every built-in
+rule](/guide/rules/#replacing-and-clearing-values): this one, the `preserve`
+default for npm, Bun, Cargo, pyproject, Bundler and Composer, and the one that
+keeps [lockfile maintenance](/guide/lockfile-maintenance/) off.
 :::
 
 Root certificates inside container images come from the image's

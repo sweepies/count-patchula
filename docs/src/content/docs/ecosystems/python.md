@@ -18,7 +18,8 @@ Package names follow PEP 503 normalization. URL requirements, unversioned names 
 
 For a project with a pinned dependency such as `requests==2.32.3`, run
 `patchula lookup` in the checkout. Find `requests` in the report, then preview
-the manifest and lockfile diff with `patchula apply --dry-run --manager pyproject`.
+the manifest diff with `patchula apply --dry-run --manager pyproject`.
+A live PR run also regenerates [supported lockfiles](/guide/lockfiles/).
 To give Python releases two days to settle, add this [rule](/guide/rules/) to `patchula.pkl`.
 
 ```pkl
