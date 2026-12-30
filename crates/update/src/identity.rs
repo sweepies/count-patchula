@@ -1,7 +1,7 @@
 //! Dependency identity: the key recipes every persisted record — plans,
 //! dashboard rows, cache bookkeeping — shares, kept together so they change
 //! with the identity, not with any one consumer.
-use crate::Change;
+use crate::ReviewedTarget;
 use patchula_config::Registry;
 use patchula_manager::{Declaration, hash};
 use patchula_report::Dependency;
@@ -51,9 +51,12 @@ pub fn held_key(file: &str, dep: &Dependency, version: &str, kind: &str) -> Stri
 }
 
 /// The update key of a branch moving `changes`: see [`crate::Plan::update_key`].
-pub(crate) fn update_key(branch: &str, changes: &[Change]) -> String {
+pub(crate) fn update_key<'a>(
+    branch: &str,
+    changes: impl IntoIterator<Item = &'a ReviewedTarget>,
+) -> String {
     let targets: BTreeSet<_> = changes
-        .iter()
+        .into_iter()
         .map(|c| (&c.source, &c.package, &c.value, &c.version, &c.digest))
         .collect();
     hash(
@@ -63,7 +66,7 @@ pub(crate) fn update_key(branch: &str, changes: &[Change]) -> String {
     )
 }
 
-impl Change {
+impl ReviewedTarget {
     /// Whether the change updates this declaration: same file, source,
     /// package and registry. The registry counts — same-named packages from
     /// different registries are different declarations.

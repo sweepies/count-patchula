@@ -2440,28 +2440,19 @@ async fn real_cargo_and_go_targeted_updates_retain_the_selected_manifest_and_loc
                     diff: String::new(),
                 },
             )
-            .change(patchula_update::Change {
-                registry: None,
-                source: source.parse().unwrap(),
-                package: package.into(),
-                file: manifest.into(),
-                current: current.into(),
-                current_version: None,
-                value: Some(target.into()),
-                version: Some(target.into()),
-                digest: None,
-                kind: patchula_words::Update::Major,
-                merge: false,
-                labels: Vec::new(),
-                release_notes: false,
-                body_notes: Vec::new(),
-                skip_pr_limits: false,
-                security: false,
-                advisories: Vec::new(),
-                image: None,
-                via: Vec::new(),
-                deprecated: None,
-            })
+            .change(patchula_update::testing::planned(
+                patchula_update::ReviewedTarget {
+                    registry: None,
+                    source: source.parse().unwrap(),
+                    package: package.into(),
+                    file: manifest.into(),
+                    current: current.into(),
+                    value: Some(target.into()),
+                    version: Some(target.into()),
+                    digest: None,
+                    kind: patchula_words::Update::Major,
+                },
+            ))
             .build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(
@@ -2525,28 +2516,19 @@ async fn real_go_update(files: BTreeMap<String, String>) -> (Plan, Vec<String>) 
                 diff: String::new(),
             },
         )
-        .change(patchula_update::Change {
-            registry: None,
-            source: "go".parse().unwrap(),
-            package: GO_FIXTURE.into(),
-            file: "go.mod".into(),
-            current: "v1.0.0".into(),
-            current_version: None,
-            value: Some("v1.1.0".into()),
-            version: Some("v1.1.0".into()),
-            digest: None,
-            kind: patchula_words::Update::Minor,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: "go".parse().unwrap(),
+                package: GO_FIXTURE.into(),
+                file: "go.mod".into(),
+                current: "v1.0.0".into(),
+                value: Some("v1.1.0".into()),
+                version: Some("v1.1.0".into()),
+                digest: None,
+                kind: patchula_words::Update::Minor,
+            },
+        ))
         .build();
     let mut plans = vec![p];
     let warnings = patchula_update::lock_all(&runner, &mut plans, &snapshot, &config, &|| {}).await;
@@ -3063,28 +3045,19 @@ async fn cargo_lock_adds_a_semver_incompatible_entry_then_pins_the_target() {
                 diff: String::new(),
             },
         )
-        .change(patchula_update::Change {
-            registry: None,
-            source: patchula_words::Source::Crates,
-            package: "base64".into(),
-            file: "Cargo.toml".into(),
-            current: "0.22".into(),
-            current_version: None,
-            value: Some("0.23".into()),
-            version: Some("0.23.0".into()),
-            digest: None,
-            kind: patchula_words::Update::Major,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: patchula_words::Source::Crates,
+                package: "base64".into(),
+                file: "Cargo.toml".into(),
+                current: "0.22".into(),
+                value: Some("0.23".into()),
+                version: Some("0.23.0".into()),
+                digest: None,
+                kind: patchula_words::Update::Major,
+            },
+        ))
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     assert_eq!(p.action().status, BranchStatus::Planned, "{:?}", p.action());
@@ -3112,28 +3085,19 @@ fn provider_lock_drift_is_rejected_before_publication() {
     let snapshot = snapshot(&files);
     let mut p = refresh(&config, &snapshot).unwrap().unwrap();
     p = Draft::from(p)
-        .change(patchula_update::Change {
-            registry: None,
-            source: patchula_words::Source::Terraform,
-            package: "hashicorp/aws".into(),
-            file: "providers.tf".into(),
-            current: "0.9.0".into(),
-            current_version: None,
-            value: Some("1.0.0".into()),
-            version: Some("1.0.0".into()),
-            digest: None,
-            kind: patchula_words::Update::Major,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: patchula_words::Source::Terraform,
+                package: "hashicorp/aws".into(),
+                file: "providers.tf".into(),
+                current: "0.9.0".into(),
+                value: Some("1.0.0".into()),
+                version: Some("1.0.0".into()),
+                digest: None,
+                kind: patchula_words::Update::Major,
+            },
+        ))
         .build();
     assert!(
         validate_targets(&p, &config, &files)
@@ -5052,28 +5016,17 @@ async fn mise_lock_records_every_request_a_multi_version_declaration_makes() {
 }
 
 fn npm_change(value: &str) -> patchula_update::Change {
-    patchula_update::Change {
+    patchula_update::testing::planned(patchula_update::ReviewedTarget {
         registry: None,
         source: patchula_words::Source::Npm,
         package: "fixture".into(),
         file: "package.json".into(),
         current: "1.0.0".into(),
-        current_version: Some("1.0.0".into()),
         value: Some(value.into()),
         version: Some(value.into()),
         digest: None,
         kind: patchula_words::Update::Major,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
-    }
+    })
 }
 
 /// Every Node lock must prove the target.
@@ -5127,7 +5080,7 @@ fn a_manifest_no_lockfile_covers_needs_no_proof() {
     let seed = BTreeMap::from([("locked/package-lock.json".to_string(), "{}\n".to_string())]);
     let change = |file: &str| {
         let mut change = npm_change("2.0.0");
-        change.file = file.into();
+        change.target.file = file.into();
         change
     };
     let p = Draft::from(refresh(&config, &snapshot(&seed)).unwrap().unwrap())
@@ -6933,28 +6886,19 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
     )]));
     let mut plan = refresh(&config, &snapshot).unwrap().unwrap();
     plan = Draft::from(plan)
-        .change(patchula_update::Change {
-            registry: None,
-            source: patchula_words::Source::Crates,
-            package: "zstd-sys".into(),
-            file: "Cargo.lock".into(),
-            current: "2.1.1+zstd.1.5.7".into(),
-            current_version: Some("2.1.1+zstd.1.5.7".into()),
-            value: None,
-            version: Some("2.1.2".into()),
-            digest: None,
-            kind: patchula_words::Update::Patch,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: patchula_words::Source::Crates,
+                package: "zstd-sys".into(),
+                file: "Cargo.lock".into(),
+                current: "2.1.1+zstd.1.5.7".into(),
+                value: None,
+                version: Some("2.1.2".into()),
+                digest: None,
+                kind: patchula_words::Update::Patch,
+            },
+        ))
         .build();
     let check = |plan: &Plan, version: &str| {
         validate_targets(
@@ -6981,7 +6925,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
     // A request that names its build metadata means that build.
     {
         let mut draft = Draft::from(plan);
-        draft.changes_mut()[0].version = Some("2.1.2+zstd.1.5.7".into());
+        draft.changes_mut()[0].target.version = Some("2.1.2+zstd.1.5.7".into());
         plan = draft.build();
     }
     check(&plan, "2.1.2+zstd.1.5.7").unwrap();
@@ -6994,7 +6938,7 @@ fn a_lock_resolves_a_target_that_names_no_build_metadata() {
     // entry still has to be there.
     {
         let mut draft = Draft::from(plan);
-        draft.changes_mut()[0].version = Some("2.1.2".into());
+        draft.changes_mut()[0].target.version = Some("2.1.2".into());
         plan = draft.build();
     }
     let both = |registry: &str| {
@@ -7855,7 +7799,7 @@ fn an_in_range_release_moves_a_direct_crate_through_its_lockfile_alone() {
             lockfile: None,
         }]
     );
-    assert_eq!(plan.changes()[0].value, None);
+    assert_eq!(plan.changes()[0].target.value, None);
     // The lock has to show the target afterwards, whatever the tool did.
     let config = config();
     assert!(
@@ -8021,28 +7965,19 @@ async fn lock_only_jobs_reach_their_exact_target_in_every_lockfile_tool() {
                     redirected: Default::default(),
                     lockfile: None,
                 }])
-                .changes(vec![patchula_update::Change {
-                    registry: None,
-                    source: source.parse().unwrap(),
-                    package: dep.package.clone(),
-                    file: manifest.into(),
-                    current: dep.current.clone(),
-                    current_version: Some(locked.into()),
-                    value: None,
-                    version: Some(target.into()),
-                    digest: None,
-                    kind: patchula_words::Update::Minor,
-                    merge: false,
-                    labels: Vec::new(),
-                    release_notes: false,
-                    body_notes: Vec::new(),
-                    skip_pr_limits: false,
-                    security: false,
-                    advisories: Vec::new(),
-                    image: None,
-                    via: Vec::new(),
-                    deprecated: None,
-                }])
+                .changes(vec![patchula_update::testing::planned(
+                    patchula_update::ReviewedTarget {
+                        registry: None,
+                        source: source.parse().unwrap(),
+                        package: dep.package.clone(),
+                        file: manifest.into(),
+                        current: dep.current.clone(),
+                        value: None,
+                        version: Some(target.into()),
+                        digest: None,
+                        kind: patchula_words::Update::Minor,
+                    },
+                )])
                 .build();
             prepare_one(&runner, &mut p, &mut snapshot, &config).await;
             if !fresh {

@@ -177,26 +177,19 @@ fn plan(
     })
     .identity(branch)
     .change(Change {
-        registry: None,
-        source: patchula_words::Source::Crates,
-        package: package.into(),
-        file: file.into(),
-        current: "1".into(),
         current_version: Some("1".into()),
-        value: Some(version.into()),
-        version: Some(version.into()),
-        digest: None,
-        kind: patchula_words::Update::Patch,
-        merge: false,
-        labels: Vec::new(),
         release_notes: true,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
+        ..patchula_update::testing::planned(patchula_update::ReviewedTarget {
+            registry: None,
+            source: patchula_words::Source::Crates,
+            package: package.into(),
+            file: file.into(),
+            current: "1".into(),
+            value: Some(version.into()),
+            version: Some(version.into()),
+            digest: None,
+            kind: patchula_words::Update::Patch,
+        })
     })
     .build()
 }
@@ -275,7 +268,7 @@ fn render_with(repo: &Repository) -> String {
         let matching = plans.iter().find(|p| p.action().branch == branch).unwrap();
         let body = format!(
             "<!-- patchula-begin -->\n<!-- patchula-targets:{} -->\n<!-- patchula:{{\"version\":1,\"identity\":\"{}\",\"update\":\"{}\"}} -->\n",
-            serde_json::to_string(matching.changes()).unwrap(),
+            serde_json::to_string(&matching.targets().collect::<Vec<_>>()).unwrap(),
             "a".repeat(64),
             matching.update_key(),
         );

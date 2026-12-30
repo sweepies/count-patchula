@@ -184,7 +184,7 @@ fn policy_allows(
     if plan.is_maintenance() {
         return Some(proof);
     }
-    let allowed = plan.changes().iter().all(|c| {
+    let allowed = plan.targets().all(|c| {
         let mut updates = repo
             .package_files
             .iter()
@@ -746,7 +746,7 @@ mod tests {
     fn a_grouped_plan_waits_while_a_member_may_be_missing() {
         use patchula_report::{Scope, Warning};
         let grouped = merging_plan()
-            .members(crate::Depends::changes(&[crate::plan::testing::change("a")]).grouped())
+            .members(crate::Depends::targets(&[crate::plan::testing::target("a")]).grouped())
             .build();
         let malformed = Warning::new(
             Scope::File {
@@ -791,7 +791,7 @@ mod tests {
             origin: "o".repeat(64),
             number: Some(2),
             title: "group".into(),
-            targets: vec![crate::plan::testing::change("a")],
+            targets: vec![crate::plan::testing::target("a")],
             grouped,
             green: None,
         };
@@ -834,7 +834,7 @@ mod tests {
         let marker = pr["body"].as_str().unwrap().to_owned();
         pr["body"] = json!(format!(
             "{}\n{marker}",
-            crate::markers::hidden(crate::markers::TARGETS, &plan.changes())
+            crate::markers::hidden(crate::markers::TARGETS, &plan.targets().collect::<Vec<_>>())
         ));
         let pr: model::PullRequest = serde_json::from_value(pr).unwrap();
         plan.restored(

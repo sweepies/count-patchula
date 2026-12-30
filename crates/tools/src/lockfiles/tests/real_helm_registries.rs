@@ -260,28 +260,17 @@ async fn plan(
     let mut snapshot = snapshot(files);
     let config = config();
     let p = refresh(&config, &snapshot).unwrap().unwrap();
-    let change = patchula_update::Change {
+    let change = patchula_update::testing::planned(patchula_update::ReviewedTarget {
         registry: None,
         source,
         package: package.into(),
         file: manifest.into(),
         current: "1.0.0".into(),
-        current_version: Some("1.0.0".into()),
         value: Some("2.0.0".into()),
         version: Some("2.0.0".into()),
         digest: None,
         kind: patchula_words::Update::Major,
-        merge: false,
-        labels: Vec::new(),
-        release_notes: false,
-        body_notes: Vec::new(),
-        skip_pr_limits: false,
-        security: false,
-        advisories: Vec::new(),
-        image: None,
-        via: Vec::new(),
-        deprecated: None,
-    };
+    });
     let mut p = Draft::from(p)
         .update()
         .lock_jobs(vec![Job::new(

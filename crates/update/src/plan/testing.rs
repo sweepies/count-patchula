@@ -1,6 +1,6 @@
 //! A `Plan` builder for tests, behind the `testing` feature: tests draft the
 //! plan they need, and `Plan`'s fields stay private.
-use super::{Change, Kind, Plan, Stage};
+use super::{Change, Kind, Plan, ReviewedTarget, Stage};
 use crate::batch;
 use patchula_lockfiles as contract;
 use patchula_report::{BranchAction, FileAction};
@@ -23,23 +23,34 @@ pub fn action(branch: &str) -> BranchAction {
         files: Vec::new(),
     }
 }
-/// An npm minor bump of `package` in `package.json` from 1.0.0 to 1.1.0,
-/// with release notes on.
-pub fn change(package: &str) -> Change {
-    Change {
+pub fn target(package: &str) -> ReviewedTarget {
+    ReviewedTarget {
         registry: None,
         source: patchula_words::Source::Npm,
         package: package.into(),
         file: "package.json".into(),
         current: "1.0.0".into(),
-        current_version: None,
         value: Some("1.1.0".into()),
         version: Some("1.1.0".into()),
         digest: None,
         kind: patchula_words::Update::Minor,
+    }
+}
+
+pub fn change(package: &str) -> Change {
+    Change {
+        release_notes: true,
+        ..planned(target(package))
+    }
+}
+
+pub fn planned(target: ReviewedTarget) -> Change {
+    Change {
+        target,
+        current_version: None,
         merge: false,
         labels: Vec::new(),
-        release_notes: true,
+        release_notes: false,
         body_notes: Vec::new(),
         skip_pr_limits: false,
         security: false,
@@ -88,36 +99,29 @@ impl Draft {
             plan: Plan::new(action),
         }
     }
-    /// A draft of an already-built plan, to alter it.
     pub fn from(plan: Plan) -> Self {
         Self { plan }
     }
-    /// An ordinary update plan, not a maintenance one.
     pub fn update(mut self) -> Self {
         self.plan.kind = Kind::Update;
         self
     }
-    /// A lockfile-maintenance plan.
     pub fn maintenance(mut self) -> Self {
         self.plan.kind = Kind::Maintenance(Default::default());
         self
     }
-    /// The batch PR, carrying `items`.
     pub fn batch(mut self, items: Vec<batch::Item>) -> Self {
         self.plan.kind = Kind::Batch(items);
         self
     }
-    /// Record `change` as one of the plan's updates.
     pub fn change(mut self, change: Change) -> Self {
         self.plan.changes.push(change);
         self
     }
-    /// The plan's whole change list.
     pub fn changes(mut self, changes: Vec<Change>) -> Self {
         self.plan.changes = changes;
         self
     }
-    /// The draft's change list, for a test that edits a row in place.
     pub fn changes_mut(&mut self) -> &mut Vec<Change> {
         &mut self.plan.changes
     }
@@ -132,38 +136,30 @@ impl Draft {
         self.plan.action.files.push(file);
         self
     }
-    /// A file the plan writes.
     pub fn content(mut self, path: impl Into<String>, content: impl Into<String>) -> Self {
         self.plan.contents.insert(path.into(), content.into());
         self
     }
-    /// The report entry for a file the plan changes, as the planner records
-    /// it.
     pub fn file(mut self, file: FileAction) -> Self {
         self.plan.action.files.push(file);
         self
     }
-    /// A path a lockfile run removed; the write drops it from the tree.
     pub fn delete(mut self, path: impl Into<String>) -> Self {
         removed(&mut self.plan).insert(path.into());
         self
     }
-    /// The `actions.lock` refs a maintenance relock advanced.
     pub fn moved_refs(mut self, moved: Vec<contract::MovedRef>) -> Self {
         self.plan.moved_refs = moved;
         self
     }
-    /// A lockfile job the plan still owes.
     pub fn lock_job(mut self, job: contract::Job) -> Self {
         owed(&mut self.plan).push(job);
         self
     }
-    /// The plan's whole lockfile job set.
     pub fn lock_jobs(mut self, jobs: Vec<contract::Job>) -> Self {
         *owed(&mut self.plan) = jobs;
         self
     }
-    /// The draft's lockfile jobs, for a test that edits one in place.
     pub fn lock_jobs_mut(&mut self) -> &mut Vec<contract::Job> {
         owed(&mut self.plan)
     }
@@ -192,12 +188,10 @@ impl Draft {
         self.plan.identity = identity.into();
         self
     }
-    /// Whether a rerun writes the plan again.
     pub fn retry(mut self, retry: bool) -> Self {
         self.plan.retry = retry;
         self
     }
-    /// The plan's branch.
     pub fn branch(mut self, branch: impl Into<String>) -> Self {
         self.plan.action.branch = branch.into();
         self
@@ -207,7 +201,6 @@ impl Draft {
         self.plan.action.base_commit = commit.into();
         self
     }
-    /// The commit message the write uses.
     pub fn message(mut self, message: impl Into<String>) -> Self {
         self.plan.action.message = message.into();
         self
@@ -223,7 +216,6 @@ impl Draft {
         self.plan.members = Some(members);
         self
     }
-    /// The plan as drafted.
     pub fn build(self) -> Plan {
         self.plan
     }

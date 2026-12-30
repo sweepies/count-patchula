@@ -394,8 +394,8 @@ struct Needs {
     /// Its forge-action tag catalog feeds digest pins.
     forge: bool,
     wait_hours: u32,
-    /// The OSV query its advisories are read under; whether they are fetched
-    /// is the repository's settings' decision, not the query's.
+    /// Only eligible dependencies get a query. This key authorizes both
+    /// asking OSV and using the answer shared by the batch.
     advisory: Option<patchula_datasource::AdvisoryQuery>,
     /// Tag matches depend on this pin and its platforms. Only the raw
     /// repository listing is shared across images.
@@ -438,7 +438,7 @@ struct Lookups {
     digests: BTreeMap<DigestKey, std::result::Result<String, Failure>>,
     advisories: lookup::FoundAdvisories,
     /// The OSV batch failed, so `advisories` says nothing.
-    advisories_failed: bool,
+    advisory_failure: Option<String>,
     /// The listing `advisories` was read from: each query's advisory IDs
     /// and modification times, as OSV listed them.
     advisory_listing: patchula_datasource::AdvisoryListing,

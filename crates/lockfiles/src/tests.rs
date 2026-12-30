@@ -175,3 +175,44 @@ fn mise_maintenance_claims_environment_lockfiles() {
     found.sort_unstable();
     assert_eq!(found, [".config/mise.lock", "mise.ci.lock", "mise.lock"]);
 }
+
+#[test]
+fn maintenance_leaves_sidecar_locks_to_mise() {
+    let mut config = patchula_config::defaults().unwrap();
+    config.managers = vec![Manager::Mise, Manager::Npm, Manager::Pyproject];
+    let jobs = refresh_jobs(
+        &config,
+        &paths(&[
+            "web/aube-lock.yaml",
+            "api/uv.lock",
+            "mise.lock",
+            ".mise/locks/npm-skills/1.9.1/aube-lock.yaml",
+            "app/.config/mise/mise.lock",
+            "app/.config/mise/locks/pipx-black/24.1.0/uv.lock",
+        ]),
+    );
+    assert_eq!(
+        jobs.into_keys().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            Job::new(Ecosystem::Node, "web", Scope::Directory),
+            Job::new(Ecosystem::Python, "api", Scope::Directory),
+            Job::new(Ecosystem::Mise, "", Scope::Directory),
+            Job::new(Ecosystem::Mise, "app/.config/mise", Scope::Directory),
+        ])
+    );
+    for (ecosystem, normal, sidecar) in [
+        (
+            Ecosystem::Node,
+            "web/aube-lock.yaml",
+            ".mise/locks/npm-skills/1.9.1/aube-lock.yaml",
+        ),
+        (
+            Ecosystem::Python,
+            "api/uv.lock",
+            "app/.config/mise/locks/pipx-black/24.1.0/uv.lock",
+        ),
+    ] {
+        assert!(refreshes(ecosystem, normal));
+        assert!(!refreshes(ecosystem, sidecar));
+    }
+}

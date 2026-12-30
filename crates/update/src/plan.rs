@@ -279,11 +279,9 @@ impl Plan {
             ..Self::new(action)
         }
     }
-    /// The branch action the report carries.
     pub fn action(&self) -> &BranchAction {
         &self.action
     }
-    /// The branch action, once the plan's work is done and the report reads it.
     pub fn into_action(self) -> BranchAction {
         self.action
     }
@@ -292,19 +290,19 @@ impl Plan {
     pub fn failure(&self) -> Option<&crate::text::Failure> {
         self.failure.as_ref()
     }
-    /// The updates this branch carries.
     pub fn changes(&self) -> &[Change] {
         &self.changes
+    }
+    pub fn targets(&self) -> impl Iterator<Item = &ReviewedTarget> {
+        self.changes.iter().map(|c| &c.target)
     }
     /// Whether any change on this branch qualifies for security priority.
     pub(crate) fn security(&self) -> bool {
         self.changes.iter().any(|change| change.security)
     }
-    /// The files the write puts on the branch, by path.
     pub fn contents(&self) -> &BTreeMap<String, String> {
         &self.contents
     }
-    /// The hash of the branch's identity, as the ownership marker names it.
     pub fn identity(&self) -> &str {
         &self.identity
     }
@@ -318,7 +316,6 @@ impl Plan {
     pub fn input_fingerprint(&self) -> &str {
         &self.input_fingerprint
     }
-    /// The lockfile work the plan asks a [`contract::Generate`] run for.
     pub fn lock_jobs(&self) -> &[contract::Job] {
         match &self.stage {
             Stage::Built { jobs } => jobs,
@@ -353,7 +350,7 @@ impl Plan {
         if self.is_maintenance() {
             return crate::Depends::Extraction;
         }
-        let mut depends = crate::Depends::changes(&self.changes)
+        let mut depends = crate::Depends::targets(self.targets())
             .with_files(self.action.files.iter().map(|file| &file.path));
         if let Some(members) = &self.members {
             depends = depends.and(members.clone());
@@ -388,7 +385,6 @@ impl Plan {
             upkeep.base = Some(blobs);
         }
     }
-    /// The batch PR's items; `None` for every other plan.
     pub fn batch_items(&self) -> Option<&[crate::batch::Item]> {
         match &self.kind {
             Kind::Batch(items) => Some(items),
@@ -399,15 +395,12 @@ impl Plan {
     pub fn moved_refs(&self) -> &[contract::MovedRef] {
         &self.moved_refs
     }
-    /// Tooling warnings shown on this PR.
     pub fn callouts(&self) -> &[crate::tooling::Callout] {
         &self.tooling
     }
-    /// Whether a rerun writes the plan again.
     pub fn retry(&self) -> bool {
         self.retry
     }
-    /// The tree the plan's commit produced, once a write or receipt names it.
     pub fn tree(&self) -> Option<&str> {
         self.tree.as_deref()
     }
@@ -454,7 +447,7 @@ impl Plan {
                 format!("maintenance:{}:{}", upkeep.period, self.input_fingerprint).as_bytes(),
             );
         }
-        update_key(&self.action.branch, &self.changes)
+        update_key(&self.action.branch, self.targets())
     }
     /// A rerun writes the plan again.
     pub(crate) fn request_retry(&mut self) {
@@ -579,7 +572,6 @@ impl Plan {
     pub fn owes_lockfiles(&self) -> bool {
         self.owed_jobs().is_some()
     }
-    /// The jobs a planned plan's lockfile run still owes.
     fn owed_jobs(&self) -> Option<&[contract::Job]> {
         match &self.stage {
             Stage::Built { jobs } if self.action.status == BranchStatus::Planned => Some(jobs),
@@ -603,8 +595,7 @@ impl Plan {
                 .map(|file| (file.path.as_str(), file.blob_sha.as_str()))
                 .collect(),
             targets: self
-                .changes
-                .iter()
+                .targets()
                 .map(|change| contract::Target {
                     file: &change.file,
                     package: &change.package,
@@ -720,8 +711,10 @@ impl Plan {
         self.action.status = BranchStatus::Merged;
     }
 }
+/// The declaration and destination the reviewer approved. Only these
+/// fields travel in the PR's size-limited targets and batch markers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Change {
+pub struct ReviewedTarget {
     pub source: Source,
     pub package: String,
     /// The registry the package comes from, when it is not the public one.
@@ -729,37 +722,58 @@ pub struct Change {
     pub registry: Option<Registry>,
     pub file: String,
     pub current: String,
-    pub current_version: Option<String>,
     pub value: Option<String>,
     pub version: Option<String>,
     pub digest: Option<String>,
     pub kind: UpdateKind,
+}
+
+/// A target with this run's PR policy and reporting evidence.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Change {
+    pub target: ReviewedTarget,
+    pub current_version: Option<String>,
     pub merge: bool,
     pub labels: Vec<String>,
     pub release_notes: bool,
     pub body_notes: Vec<String>,
     /// Whether its rules let it skip `prs.concurrent` and `prs.perHour`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skip_pr_limits: bool,
     /// Whether the update receives security priority. A routine image
     /// update can also fix advisories.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub security: bool,
     /// Advisories affecting the current version that this change leaves behind.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub advisories: Vec<patchula_report::Advisory>,
     /// The image SBOM comparison, for a pinned image's new digest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Box<patchula_report::ImageCheck>>,
     /// For a package only a lockfile records, the direct dependencies that
     /// pull it in.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
     /// The source's message when it marks the whole package deprecated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<String>,
 }
-impl Change {
+impl ReviewedTarget {
+    fn from_item(item: &Item<'_>) -> Self {
+        let u = item.update;
+        Self {
+            source: item.dep.source,
+            package: item.dep.package.clone(),
+            registry: item.dep.registry.clone(),
+            file: item.dep.file.clone(),
+            current: with_digest(&item.dep.current, item.dep.digest.as_deref()),
+            value: u.new_value.clone(),
+            version: u.new_version.clone(),
+            digest: u.new_digest.clone(),
+            kind: u.update_type,
+        }
+    }
+
     /// The package the change updates.
     pub fn id(&self) -> PackageId {
         PackageId::new(self.source, self.registry.clone(), &self.package)
@@ -771,10 +785,7 @@ impl Change {
             && update.new_digest == self.digest
             && update.update_type == self.kind
     }
-    /// Whether the target moves the lock alone: it carries no manifest value
-    /// or digest. This is a property of the recorded target,
-    /// not of the update that produced it — a batch target deserialized
-    /// from a marker answers the same way.
+    /// A lock-only target leaves both the manifest value and digest alone.
     pub fn lock_only(&self) -> bool {
         self.value.is_none() && self.digest.is_none()
     }
@@ -875,15 +886,15 @@ pub fn plan(
 }
 
 /// What the dashboard controls keep of a plan [`plan`] builds: its branch,
-/// update key and changes.
+/// update key and targets.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlanControl {
     pub branch: String,
     pub update_key: String,
-    pub changes: Vec<Change>,
+    pub targets: BTreeSet<ReviewedTarget>,
 }
 
-/// The branch, update key and changes of each plan [`plan`] builds from the
+/// The branch, update key and targets of each plan [`plan`] builds from the
 /// same inputs, failing exactly when it fails, without editing a file,
 /// building a lockfile job or hashing a fingerprint. It reads no file's
 /// text, only whether the extraction read each manifest, so a read-only
@@ -910,11 +921,11 @@ pub fn plan_controls(
                 }
             }
             base_commit(repo)?;
-            let changes = changes(config, items, &Kind::Update);
+            let targets = items.iter().map(ReviewedTarget::from_item).collect();
             Ok(PlanControl {
-                update_key: update_key(&branch, &changes),
+                update_key: update_key(&branch, &targets),
                 branch,
-                changes,
+                targets,
             })
         },
     )
@@ -1131,7 +1142,7 @@ fn group_members(
 /// lockfile, which its tool alone can move (a transitive package, or a flake
 /// input that nix relocks), or a release a direct dependency's declared
 /// range already allows, which has no `newValue`. This is decided from the
-/// declaration and the update; `Change::lock_only` answers a different
+/// declaration and the update; `ReviewedTarget::lock_only` answers a different
 /// question about the recorded target, and `Job::exact_version` about what
 /// the tool must be told — the three cannot merge.
 fn no_manifest_edit(dep: &Dependency, update: &Update) -> bool {
@@ -1472,15 +1483,7 @@ fn changes(config: &Config, items: &[Item<'_>], kind: &Kind) -> Vec<Change> {
             let p = u.policy.as_ref();
             Change {
                 current_version: item.current_version.map(str::to_owned),
-                source: item.dep.source,
-                package: item.dep.package.clone(),
-                registry: item.dep.registry.clone(),
-                file: item.dep.file.clone(),
-                current: with_digest(&item.dep.current, item.dep.digest.as_deref()),
-                value: u.new_value.clone(),
-                version: u.new_version.clone(),
-                digest: u.new_digest.clone(),
-                kind: u.update_type,
+                target: ReviewedTarget::from_item(item),
                 // The batch is merged by a person unless explicitly
                 // configured otherwise.
                 merge: if matches!(kind, Kind::Batch(_)) {
@@ -1657,7 +1660,7 @@ fn tag_version<'a>(dep: &Dependency, value: &'a str) -> &'a str {
 /// A batch target the dependency has already moved past, such as an update
 /// whose PR was ticked into the batch after a later batch carried a newer
 /// release. Writing it would go backwards, so it is dropped.
-fn superseded(dep: &Dependency, target: &Change) -> bool {
+fn superseded(dep: &Dependency, target: &ReviewedTarget) -> bool {
     let Some(version) = target.version.as_deref() else {
         return false;
     };
@@ -1906,9 +1909,8 @@ pub fn batch_plan(
     let config = evaluator.config();
     let dependencies = planning.dependencies;
     let snapshot = planning.snapshot;
-    let targets: Vec<Change> = items.iter().flat_map(|i| i.targets.clone()).collect();
     let mut pending = Vec::new();
-    for target in &targets {
+    for target in items.iter().flat_map(|i| &i.targets) {
         let candidates: Vec<&Dependency> = dependencies
             .iter()
             .copied()
@@ -2073,7 +2075,7 @@ pub fn batch_plan(
         items.retain(|i| {
             i.targets.iter().any(|t| {
                 changes.iter().any(|c| {
-                    c.touches(
+                    c.target.touches(
                         &t.file,
                         t.source,
                         &t.package,
@@ -2089,7 +2091,7 @@ pub fn batch_plan(
 /// Why one of `changes` names a release the report row lists as yanked or
 /// deprecated for its dependency, if one does.
 fn rejected_target(repo: &Repository, changes: &[Change]) -> Option<String> {
-    changes.iter().find_map(|change| {
+    changes.iter().map(|c| &c.target).find_map(|change| {
         let version = change.version.as_deref()?;
         repo.package_files
             .iter()
@@ -2115,7 +2117,7 @@ fn rejected_target(repo: &Repository, changes: &[Change]) -> Option<String> {
 #[cfg(test)]
 mod frozen_bytes {
     //! The bytes `registry` and `package` persist as: the declaration key,
-    //! the branch name, the branch identity and the serialized `Change`.
+    //! the branch name, the branch identity and the reviewed target.
     //! Every registry form (public, URL, ambiguous, unusable) against every
     //! package encoding (plain, `registry|name`, helm `repo|name`, gradle
     //! plugin portal) must keep producing them.
@@ -2183,41 +2185,25 @@ mod frozen_bytes {
         }
     }
 
-    fn change(dep: &Dependency) -> Change {
-        Change {
+    fn target(dep: &Dependency) -> ReviewedTarget {
+        ReviewedTarget {
             source: dep.source,
             package: dep.package.clone(),
             registry: dep.registry.clone(),
             file: dep.file.clone(),
-            current: dep.current.clone(),
-            current_version: None,
-            value: Some("1.2.0".into()),
-            version: Some("1.2.0".into()),
-            digest: None,
-            kind: UpdateKind::Minor,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: true,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
+            ..super::testing::target(&dep.package)
         }
     }
 
     #[test]
     fn registry_and_package_bytes_are_frozen() {
-        // (registry, package, key, package slug, registry slug, identity, change)
+        // (registry, package, key, package slug, registry slug, identity)
         type Case = (
             Option<&'static str>,
             &'static str,
             &'static str,
             &'static str,
             Option<&'static str>,
-            &'static str,
             &'static str,
         );
         let cases: [Case; 16] = [
@@ -2228,7 +2214,6 @@ mod frozen_bytes {
                 "lodash",
                 None,
                 r#"["dependency","npm","lodash","1.x"]"#,
-                r#"{"source":"npm","package":"lodash","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 None,
@@ -2237,7 +2222,6 @@ mod frozen_bytes {
                 "lodash",
                 None,
                 r#"["dependency","npm","https://npm.acme.dev|lodash","1.x"]"#,
-                r#"{"source":"npm","package":"https://npm.acme.dev|lodash","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 None,
@@ -2246,7 +2230,6 @@ mod frozen_bytes {
                 "mychart",
                 None,
                 r#"["dependency","npm","https://charts.acme.dev|mychart","1.x"]"#,
-                r#"{"source":"npm","package":"https://charts.acme.dev|mychart","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 None,
@@ -2255,7 +2238,6 @@ mod frozen_bytes {
                 "com-acme-plugin-com-acme-plugin-gradle-plugin",
                 None,
                 r#"["dependency","npm","https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","1.x"]"#,
-                r#"{"source":"npm","package":"https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("https://npm.acme.dev"),
@@ -2264,7 +2246,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("npm-acme-dev"),
                 r#"["dependency","npm","lodash","1.x","https://npm.acme.dev"]"#,
-                r#"{"source":"npm","package":"lodash","registry":"https://npm.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("https://npm.acme.dev"),
@@ -2273,7 +2254,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("npm-acme-dev"),
                 r#"["dependency","npm","https://npm.acme.dev|lodash","1.x","https://npm.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://npm.acme.dev|lodash","registry":"https://npm.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("https://npm.acme.dev"),
@@ -2282,7 +2262,6 @@ mod frozen_bytes {
                 "mychart",
                 Some("npm-acme-dev"),
                 r#"["dependency","npm","https://charts.acme.dev|mychart","1.x","https://npm.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://charts.acme.dev|mychart","registry":"https://npm.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("https://npm.acme.dev"),
@@ -2291,7 +2270,6 @@ mod frozen_bytes {
                 "com-acme-plugin-com-acme-plugin-gradle-plugin",
                 Some("npm-acme-dev"),
                 r#"["dependency","npm","https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","1.x","https://npm.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","registry":"https://npm.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("ambiguous: https://a.acme.dev, https://b.acme.dev"),
@@ -2300,7 +2278,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("ambiguous-https-a-acme-dev-https-b-acme-dev"),
                 r#"["dependency","npm","lodash","1.x","ambiguous: https://a.acme.dev, https://b.acme.dev"]"#,
-                r#"{"source":"npm","package":"lodash","registry":"ambiguous: https://a.acme.dev, https://b.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("ambiguous: https://a.acme.dev, https://b.acme.dev"),
@@ -2309,7 +2286,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("ambiguous-https-a-acme-dev-https-b-acme-dev"),
                 r#"["dependency","npm","https://npm.acme.dev|lodash","1.x","ambiguous: https://a.acme.dev, https://b.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://npm.acme.dev|lodash","registry":"ambiguous: https://a.acme.dev, https://b.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("ambiguous: https://a.acme.dev, https://b.acme.dev"),
@@ -2318,7 +2294,6 @@ mod frozen_bytes {
                 "mychart",
                 Some("ambiguous-https-a-acme-dev-https-b-acme-dev"),
                 r#"["dependency","npm","https://charts.acme.dev|mychart","1.x","ambiguous: https://a.acme.dev, https://b.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://charts.acme.dev|mychart","registry":"ambiguous: https://a.acme.dev, https://b.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("ambiguous: https://a.acme.dev, https://b.acme.dev"),
@@ -2327,7 +2302,6 @@ mod frozen_bytes {
                 "com-acme-plugin-com-acme-plugin-gradle-plugin",
                 Some("ambiguous-https-a-acme-dev-https-b-acme-dev"),
                 r#"["dependency","npm","https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","1.x","ambiguous: https://a.acme.dev, https://b.acme.dev"]"#,
-                r#"{"source":"npm","package":"https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","registry":"ambiguous: https://a.acme.dev, https://b.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("${NPM_REGISTRY}"),
@@ -2336,7 +2310,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("npm-registry"),
                 r#"["dependency","npm","lodash","1.x","${NPM_REGISTRY}"]"#,
-                r#"{"source":"npm","package":"lodash","registry":"${NPM_REGISTRY}","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("${NPM_REGISTRY}"),
@@ -2345,7 +2318,6 @@ mod frozen_bytes {
                 "lodash",
                 Some("npm-registry"),
                 r#"["dependency","npm","https://npm.acme.dev|lodash","1.x","${NPM_REGISTRY}"]"#,
-                r#"{"source":"npm","package":"https://npm.acme.dev|lodash","registry":"${NPM_REGISTRY}","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("${NPM_REGISTRY}"),
@@ -2354,7 +2326,6 @@ mod frozen_bytes {
                 "mychart",
                 Some("npm-registry"),
                 r#"["dependency","npm","https://charts.acme.dev|mychart","1.x","${NPM_REGISTRY}"]"#,
-                r#"{"source":"npm","package":"https://charts.acme.dev|mychart","registry":"${NPM_REGISTRY}","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
             (
                 Some("${NPM_REGISTRY}"),
@@ -2363,10 +2334,9 @@ mod frozen_bytes {
                 "com-acme-plugin-com-acme-plugin-gradle-plugin",
                 Some("npm-registry"),
                 r#"["dependency","npm","https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","1.x","${NPM_REGISTRY}"]"#,
-                r#"{"source":"npm","package":"https://plugins.gradle.org/m2|com.acme.plugin:com.acme.plugin.gradle.plugin","registry":"${NPM_REGISTRY}","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}"#,
             ),
         ];
-        for (registry, package, key, pslug, rslug, identity, change_json) in cases {
+        for (registry, package, key, pslug, rslug, identity) in cases {
             let dep = dep(registry, package);
             assert_eq!(
                 dep.declaration().key(),
@@ -2389,11 +2359,6 @@ mod frozen_bytes {
                 identity_json.key(),
                 identity,
                 "identity for {registry:?} {package}"
-            );
-            assert_eq!(
-                serde_json::to_string(&change(&dep)).unwrap(),
-                change_json,
-                "change for {registry:?} {package}"
             );
             if let Some(registry) = registry {
                 let recorded = dep.registry.as_ref().unwrap().recorded();
@@ -2422,11 +2387,15 @@ mod frozen_bytes {
             Some("ambiguous: https://a.acme.dev, https://b.acme.dev"),
             Some("https://npm.acme.dev"),
         ];
-        let changes: BTreeSet<Change> = registries
+        let changes: BTreeSet<ReviewedTarget> = registries
             .iter()
-            .map(|registry| change(&dep(*registry, "lodash")))
+            .map(|registry| target(&dep(*registry, "lodash")))
             .collect();
-        let order: Vec<Option<String>> = changes
+        let marker = crate::markers::hidden(crate::markers::TARGETS, &changes);
+        let recorded: Vec<ReviewedTarget> =
+            crate::markers::hidden_json(&marker, crate::markers::TARGETS, crate::markers::PAYLOAD)
+                .unwrap();
+        let order: Vec<Option<String>> = recorded
             .iter()
             .map(|c| c.registry.as_ref().map(|r| r.recorded().to_owned()))
             .collect();
@@ -2438,10 +2407,6 @@ mod frozen_bytes {
                 Some("ambiguous: https://a.acme.dev, https://b.acme.dev".to_owned()),
                 Some("https://npm.acme.dev".to_owned()),
             ]
-        );
-        assert_eq!(
-            serde_json::to_string(&changes).unwrap(),
-            r#"[{"source":"npm","package":"lodash","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]},{"source":"npm","package":"lodash","registry":"${NPM_REGISTRY}","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]},{"source":"npm","package":"lodash","registry":"ambiguous: https://a.acme.dev, https://b.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]},{"source":"npm","package":"lodash","registry":"https://npm.acme.dev","file":"package.json","current":"1.0.0","current_version":null,"value":"1.2.0","version":"1.2.0","digest":null,"kind":"minor","merge":false,"labels":[],"release_notes":true,"body_notes":[]}]"#
         );
     }
 }

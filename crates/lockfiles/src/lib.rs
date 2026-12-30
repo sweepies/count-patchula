@@ -728,15 +728,22 @@ pub fn waits(ecosystem: Ecosystem) -> bool {
     }
 }
 
-/// Whether maintenance refreshes a lockfile named `leaf` with `ecosystem`'s
-/// tool.
-pub fn refreshes(ecosystem: Ecosystem, leaf: &str) -> bool {
+// mise refreshes dependency sidecars with the lockfile that owns them.
+fn refresh_leaf(path: &str) -> Option<&str> {
+    (!patchula_mise::paths::sidecar(path)).then(|| leaf(path))
+}
+
+/// Whether maintenance refreshes the lockfile at `path` with `ecosystem`'s tool.
+pub fn refreshes(ecosystem: Ecosystem, path: &str) -> bool {
+    let Some(leaf) = refresh_leaf(path) else {
+        return false;
+    };
     match refresh(ecosystem) {
         Refresh::Locks(managers) | Refresh::LocksBesideManifest(managers) => managers
             .iter()
             .any(|m| roles::files(*m).locks.supported.contains(&leaf)),
         Refresh::MiseLocks => patchula_mise::paths::lockfile(leaf),
-        Refresh::Path(path, _) => path == leaf,
+        Refresh::Path(lock, _) => path == lock,
         Refresh::Manifests(_) | Refresh::Never => false,
     }
 }
@@ -803,7 +810,9 @@ impl Locks {
 pub fn refresh_jobs(config: &Config, paths: &BTreeSet<String>) -> BTreeMap<Job, Locks> {
     let mut jobs: BTreeMap<Job, Locks> = BTreeMap::new();
     for path in paths {
-        let leaf = leaf(path);
+        let Some(leaf) = refresh_leaf(path) else {
+            continue;
+        };
         let Some(ecosystem) = REFRESH_ORDER
             .into_iter()
             .find(|ecosystem| refresh(*ecosystem).claims(config, leaf, directory(path), paths))

@@ -107,8 +107,7 @@ impl Controls {
             // The held targets this plan's changes move, one per
             // dependency each change touches.
             let targets: BTreeSet<String> = plan
-                .changes()
-                .iter()
+                .targets()
                 .flat_map(|c| {
                     dependencies
                         .iter()
@@ -283,8 +282,7 @@ fn reason_cell(reason: &str) -> String {
 fn batchable_pr_origin(tracked: &crate::pull_requests::Tracked) -> Option<String> {
     let body = crate::pull_requests::body(&tracked.pr);
     let origin = crate::pull_requests::marker_update(body)?;
-    let targets =
-        markers::section_json::<Vec<crate::Change>>(body, markers::TARGETS, markers::PAYLOAD)?;
+    let targets = markers::targets(body)?;
     (!targets.is_empty()).then_some(origin)
 }
 /// A plan's title formatted for a table cell: pipe-safe.
@@ -300,8 +298,7 @@ fn plan_badges(plan: &Plan) -> String {
         return "<kbd>lockfile</kbd>".into();
     }
     let mut badges: Vec<String> = plan
-        .changes()
-        .iter()
+        .targets()
         .map(|c| c.kind.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1113,11 +1110,7 @@ fn details(output: &str, indent: &str) -> String {
 /// A plan's title, with the names of its packages as code.
 fn titled(plan: &Plan) -> String {
     let message = plan.action().message.as_str();
-    let mut names: Vec<_> = plan
-        .changes()
-        .iter()
-        .map(|c| package_name(&c.package))
-        .collect();
+    let mut names: Vec<_> = plan.targets().map(|c| package_name(&c.package)).collect();
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     names.dedup();
     match names
@@ -1181,7 +1174,7 @@ fn fix_status(
     let matching: Vec<&Plan> = plans
         .iter()
         .filter(|plan| {
-            plan.changes().iter().any(|c| {
+            plan.targets().any(|c| {
                 c.touches(file, metadata.source, &dep.package, dep.registry.as_deref())
                     // A higher target on the same branch may supersede the
                     // first fix, including when several releases qualify.
@@ -1629,11 +1622,11 @@ mod tests {
     #[test]
     fn a_batched_fix_reports_the_batch_prs_number() {
         use crate::plan::testing::action;
-        let change = || crate::Change {
-            value: Some("1.2.0".into()),
-            version: Some("1.2.0".into()),
-            release_notes: false,
-            ..crate::plan::testing::change("shared")
+        let change = || {
+            let mut change = crate::plan::testing::change("shared");
+            change.target.value = Some("1.2.0".into());
+            change.target.version = Some("1.2.0".into());
+            change
         };
         let mut held = crate::plan::testing::Draft::new(action("patchula/shared-1.x"))
             .change(change())
@@ -1645,7 +1638,7 @@ mod tests {
                 origin: held.update_key(),
                 number: None,
                 title: "batched".into(),
-                targets: vec![change()],
+                targets: vec![change().target],
                 grouped: false,
                 green: None,
             }])
@@ -1686,6 +1679,6 @@ mod tests {
             &metadata,
             advisory,
         );
-        assert_eq!(fix.render(), "fixed by #7");
+        assert_eq!(fix, Fix::Pr(7));
     }
 }

@@ -624,28 +624,19 @@ async fn targeted(
                 diff: String::new(),
             },
         )
-        .change(patchula_update::Change {
-            registry: None,
-            source: "crates".parse().unwrap(),
-            package: dep.0.into(),
-            file: "Cargo.toml".into(),
-            current: current.into(),
-            current_version: None,
-            value: Some(target.into()),
-            version: Some(target.into()),
-            digest: None,
-            kind: patchula_words::Update::Major,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: "crates".parse().unwrap(),
+                package: dep.0.into(),
+                file: "Cargo.toml".into(),
+                current: current.into(),
+                value: Some(target.into()),
+                version: Some(target.into()),
+                digest: None,
+                kind: patchula_words::Update::Major,
+            },
+        ))
         .build();
     prepare_one(&runner, &mut p, &mut snapshot, &config).await;
     (p, snapshot)
@@ -961,28 +952,19 @@ async fn real_cargo_ignores_cooldowns_above_the_driver_directory() {
                     diff: String::new(),
                 },
             )
-            .change(patchula_update::Change {
-                registry: None,
-                source: "crates".parse().unwrap(),
-                package: "cool-b".into(),
-                file: "Cargo.toml".into(),
-                current: "1.0.0".into(),
-                current_version: None,
-                value: Some("1.5.0".into()),
-                version: Some("1.5.0".into()),
-                digest: None,
-                kind: patchula_words::Update::Major,
-                merge: false,
-                labels: Vec::new(),
-                release_notes: false,
-                body_notes: Vec::new(),
-                skip_pr_limits: false,
-                security: false,
-                advisories: Vec::new(),
-                image: None,
-                via: Vec::new(),
-                deprecated: None,
-            })
+            .change(patchula_update::testing::planned(
+                patchula_update::ReviewedTarget {
+                    registry: None,
+                    source: "crates".parse().unwrap(),
+                    package: "cool-b".into(),
+                    file: "Cargo.toml".into(),
+                    current: "1.0.0".into(),
+                    value: Some("1.5.0".into()),
+                    version: Some("1.5.0".into()),
+                    digest: None,
+                    kind: patchula_words::Update::Major,
+                },
+            ))
             .build();
         prepare_one(&runner, &mut p, &mut snapshot, &config).await;
         assert_eq!(
@@ -1041,28 +1023,19 @@ async fn real_cargo_before_1_100_runs_clean_with_cooldown_keys_set() {
                 diff: String::new(),
             },
         )
-        .change(patchula_update::Change {
-            registry: None,
-            source: "crates".parse().unwrap(),
-            package: "cool-b".into(),
-            file: "Cargo.toml".into(),
-            current: "1.0.0".into(),
-            current_version: None,
-            value: Some("1.5.0".into()),
-            version: Some("1.5.0".into()),
-            digest: None,
-            kind: patchula_words::Update::Major,
-            merge: false,
-            labels: Vec::new(),
-            release_notes: false,
-            body_notes: Vec::new(),
-            skip_pr_limits: false,
-            security: false,
-            advisories: Vec::new(),
-            image: None,
-            via: Vec::new(),
-            deprecated: None,
-        })
+        .change(patchula_update::testing::planned(
+            patchula_update::ReviewedTarget {
+                registry: None,
+                source: "crates".parse().unwrap(),
+                package: "cool-b".into(),
+                file: "Cargo.toml".into(),
+                current: "1.0.0".into(),
+                value: Some("1.5.0".into()),
+                version: Some("1.5.0".into()),
+                digest: None,
+                kind: patchula_words::Update::Major,
+            },
+        ))
         .build();
     let warnings = patchula_update::lock_all(
         &runner,

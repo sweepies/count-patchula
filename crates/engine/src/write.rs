@@ -582,7 +582,7 @@ impl Write<'_> {
             if plan.action().status != BranchStatus::Planned || plan.restored_pr().is_some() {
                 continue;
             }
-            for change in plan.changes() {
+            for change in plan.targets() {
                 if change.version.is_none() {
                     continue;
                 }

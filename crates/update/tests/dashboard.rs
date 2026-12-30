@@ -81,36 +81,40 @@ fn a_failed_lookup_is_listed_once_under_its_dependency() {
     assert!(!text.contains("## Report warnings"), "{text}");
 }
 #[test]
-fn dashboard_snapshot_and_identity_do_not_depend_on_wording() {
+fn dashboard_actions_round_trip_for_both_recheck_modes() {
     let repo = repository();
     let dep = &repo.package_files[0].dependencies[0];
-    let text = dashboard::render(&repo, &[], &[], &[], Recheck::NextRun, None);
-    let repo_target = text
-        .lines()
-        .find(|l| l.contains("\"recheck\""))
-        .unwrap()
-        .split("\"target\":\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let snapshot = text
-        .replace(repo_target, "REPOSITORY")
-        .replace(&identity::retry_key("npm", "fixture", "npm"), "RETRY")
-        .replace(
-            &identity::held_key("package.json", dep, "2.0.0", "major"),
-            "HELD_UPDATE",
-        )
-        .replace(
-            concat!("/count-patchula/v", env!("PATCHULA_VERSION"), "/assets/"),
-            "/count-patchula/v{version}/assets/",
+    for mode in [Recheck::Now, Recheck::NextRun] {
+        let text = dashboard::render(&repo, &[], &[], &[], mode, None);
+        let ticked = text.replace("- [ ]", "- [x]");
+        let inventory = Inventory {
+            actor: "patchula[bot]".into(),
+            issues: patchula_update::Page::of(vec![
+                serde_json::from_value(json!({
+                    "id":"i1","number":1,"title":"dashboard","body":ticked,
+                    "state":"OPEN","author":{"__typename":"Bot","login":"patchula"}
+                }))
+                .unwrap(),
+            ]),
+            ..Default::default()
+        };
+        let controls = dashboard::Controls::read(&inventory, &repo.repository, true).unwrap();
+        assert!(controls.recheck);
+        assert_eq!(
+            controls.retry,
+            [identity::retry_key("npm", "fixture", "npm")].into()
         );
-    assert_eq!(snapshot, include_str!("snapshots/dashboard.md"));
-    assert_eq!(
-        dashboard::render(&repo, &[], &[], &[], Recheck::Now, None),
-        text.replace("on the next run", "now")
-    );
+        assert_eq!(
+            controls.create,
+            [identity::held_key("package.json", dep, "2.0.0", "major")].into()
+        );
+    }
+}
+
+#[test]
+fn changing_the_declaration_changes_its_identity() {
+    let repo = repository();
+    let dep = &repo.package_files[0].dependencies[0];
     let mut other = dep.clone();
     other.current.value = Some("1.1.0".into());
     assert_ne!(
@@ -665,7 +669,7 @@ fn open_update_prs_on_the_dashboard_carry_batch_checkboxes() {
         origin: "1".repeat(64),
         number: Some(9),
         title: "other".into(),
-        targets: vec![patchula_update::testing::change("other")],
+        targets: vec![patchula_update::testing::target("other")],
         grouped: false,
         green: None,
     }])
@@ -676,7 +680,7 @@ fn open_update_prs_on_the_dashboard_carry_batch_checkboxes() {
     assert_ne!(pr_origin, update.update_key());
     let body_with_targets = format!(
         "<!-- patchula-begin -->\n<!-- patchula-targets:{} -->\n<!-- patchula:{{\"version\":1,\"identity\":\"{}\",\"update\":\"{pr_origin}\"}} -->\n",
-        serde_json::to_string(update.changes()).unwrap(),
+        serde_json::to_string(&update.targets().collect::<Vec<_>>()).unwrap(),
         "a".repeat(64),
     );
     let tracked_with_body = |number: u64, branch: &str, title: &str, body: &str| {

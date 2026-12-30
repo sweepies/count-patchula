@@ -331,6 +331,10 @@ security {
 ```
 
 `advisories = false` turns off all advisory checks for a repository.
+Even when another repository checks the same package and version in the
+same run, this repository gets no advisory findings, security priority
+or OSV warnings. This includes packages found only in a lockfile.
+
 `images = false` turns off SBOM reads. The Count still checks the publisher's
 release advisories, except for nested Go modules that require SBOM evidence.
 With `images` on, `imagePlatforms` must list at least one platform. An image in

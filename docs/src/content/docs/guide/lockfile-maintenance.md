@@ -92,7 +92,9 @@ close the PR, the next refresh opens another.
   a release-age wait. If this fails while other locks change, the PR keeps
   those changes and reports a warning. Otherwise the branch fails.
 - **mise** refreshes [declared entries](/guide/mise/#lockfile-maintenance)
-  and preserves entries it cannot reproduce.
+  and preserves entries it cannot reproduce. Only mise refreshes the sidecar
+  lockfiles under `.mise/locks/` and `.config/mise/locks/`. They never trigger
+  separate Node or Python refreshes.
 
 ## The release-age wait
 
