@@ -5,10 +5,11 @@ description: "What happens during a Count Patchula run, from reading repositorie
 
 import { Steps } from "@astrojs/starlight/components";
 
-The [GitHub App server](/guide/server/) queues a run when you push to
-the default branch or tick a dashboard checkbox. It combines nearby
-events and checks for updates on a schedule. A [one-off CLI run](/guide/local/)
-uses the same engine.
+Every way of running the Count uses the same engine. The
+[GitHub App server](/guide/server/) queues a run when you push to the default
+branch or tick a dashboard checkbox, combines nearby events and checks for
+updates on a schedule. The [GitHub Action](/guide/github-actions/) and
+[CLI](/guide/local/) run him on demand.
 
 ## A run, start to finish
 
@@ -54,18 +55,14 @@ logs can change between releases.
   The scope of the missing information determines which branches the Count
   leaves alone during cleanup.
 
-## Two ways to run
-
-- **On the server** you can use [`patchula remote`](/server/remote/) to
-  start a batch between [webhook events and sweeps](/server/events/).
-- **On your machine** use `patchula lookup` to report updates or
-  `patchula run` to publish them. With `--all-repos` the Count checks
-  repositories the token can access.
-
-### Tokens
-
-See [how the Count finds a GitHub token](/guide/local/#tokens) for local commands.
+<span id="two-ways-to-run"></span>
 
 ## Working tree or GitHub
 
-Use `lookup` to inspect local changes or `run --dry-run` to preview a run against GitHub. The [command table](/guide/local/#working-tree-or-github) lists what each command reads and writes.
+To include uncommitted changes, [choose a local command](/guide/local/#choose-what-to-change).
+To run the server against the default branch between [scheduled checks](/server/events/),
+use [`patchula remote`](/server/remote/).
+
+<span id="tokens"></span>
+
+See [how the Count finds a GitHub token](/guide/local/#tokens) for local commands.

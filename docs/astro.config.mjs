@@ -71,24 +71,27 @@ const sidebar = [
     label: "Start here",
     items: [
       { label: "Getting started", slug: "getting-started" },
+      { label: "Installation", slug: "installation" },
+      { label: "How it works", slug: "guide/how-it-works" },
+    ],
+  },
+  {
+    label: "Run the Count",
+    items: [
       {
         label: "GitHub App server",
         slug: "guide/server",
         badge: { text: "Recommended", variant: "default" },
       },
-      { label: "How it works", slug: "guide/how-it-works" },
-      { label: "Coming from Renovate", slug: "renovate/migrating" },
+      { label: "Run with GitHub Actions", slug: "guide/github-actions" },
+      { label: "Running locally", slug: "guide/local" },
+      { label: "Terminal UI", slug: "guide/tui" },
+      { label: "Applying updates", slug: "guide/apply" },
     ],
   },
   {
-    label: "Comparisons",
-    items: [
-      { label: "Count Patchula vs Renovate", slug: "compare/renovate" },
-      { label: "Count Patchula vs Dependabot", slug: "compare/dependabot" },
-    ],
-  },
-  {
-    label: "Server setup and operation",
+    label: "Operate a server",
+    collapsed: true,
     items: [
       { label: "Creating a GitHub App", slug: "server/app" },
       { label: "Settings and credentials", slug: "server/settings" },
@@ -100,18 +103,19 @@ const sidebar = [
     ],
   },
   {
-    label: "Using the Count",
+    label: "Manage pull requests",
+    collapsed: true,
     items: [
       { label: "Understanding the dashboard", slug: "guide/dashboard" },
-      { label: "Installation", slug: "installation" },
-      { label: "Running locally", slug: "guide/local" },
-      { label: "Terminal UI", slug: "guide/tui" },
-      { label: "Applying updates", slug: "guide/apply" },
-      { label: "Run with GitHub Actions", slug: "guide/github-actions" },
+      { label: "Branches and commits", slug: "guide/pull-requests" },
+      { label: "Batching", slug: "guide/batch" },
+      { label: "Auto-merge", slug: "guide/auto-merge" },
+      { label: "Lockfile maintenance", slug: "guide/lockfile-maintenance" },
+      { label: "Release notes", slug: "guide/release-notes" },
     ],
   },
   {
-    label: "Configuration",
+    label: "Configure updates",
     collapsed: true,
     items: [
       { label: "Configuration basics", slug: "guide/configuration" },
@@ -150,24 +154,24 @@ const sidebar = [
     ],
   },
   {
-    label: "Pull requests",
-    collapsed: true,
-    items: [
-      { label: "Branches and commits", slug: "guide/pull-requests" },
-      { label: "Lockfile maintenance", slug: "guide/lockfile-maintenance" },
-      { label: "Release notes", slug: "guide/release-notes" },
-      { label: "Batching", slug: "guide/batch" },
-      { label: "Auto-merge", slug: "guide/auto-merge" },
-    ],
-  },
-  {
-    label: "Troubleshooting",
+    label: "Fix a problem",
     collapsed: true,
     items: [
       { label: "Missing updates", slug: "troubleshooting/missing-updates" },
       { label: "Failed lookups", slug: "troubleshooting/failed-lookups" },
       { label: "Lockfile failures", slug: "troubleshooting/lockfiles" },
       { label: "Stuck pull requests", slug: "troubleshooting/pull-requests" },
+    ],
+  },
+  {
+    label: "Compare and migrate",
+    collapsed: true,
+    items: [
+      { label: "Coming from Renovate", slug: "renovate/migrating" },
+      { label: "Differences from Renovate", slug: "renovate/departures" },
+      { label: "Count Patchula vs Renovate", slug: "compare/renovate" },
+      { label: "Count Patchula vs Dependabot", slug: "compare/dependabot" },
+      { label: "Benchmarks", slug: "benchmarks" },
     ],
   },
   {
@@ -183,14 +187,6 @@ const sidebar = [
       { label: "Sources", slug: "guide/sources" },
       { label: "Lockfiles", slug: "guide/lockfiles" },
       { label: "Compatibility matrix", slug: "renovate/compatibility" },
-    ],
-  },
-  {
-    label: "About",
-    collapsed: true,
-    items: [
-      { label: "Benchmarks", slug: "benchmarks" },
-      { label: "Differences from Renovate", slug: "renovate/departures" },
     ],
   },
   {

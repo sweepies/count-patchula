@@ -1,43 +1,36 @@
 ---
 title: "Running locally"
-description: "Scan a checkout, preview the diff and decide whether to apply updates locally or publish them on GitHub."
+description: "Choose a CLI command to list updates, review them, apply them locally or publish them on GitHub."
 ---
 
-Start in your checkout. These two commands leave your files unchanged.
-
-```sh
-patchula lookup
-patchula apply --dry-run
-```
-
-The first lists updates and explains skips. The second shows the changes that `apply` can write. If this is your first run, see [how the Count finds your config](/guide/configuration/#where-the-config-lives).
-
-If authentication fails, [check the token order](#tokens). For missing results, [trace a dependency through the report](/troubleshooting/missing-updates/).
+For your first read-only scan, [try the CLI](/getting-started/#try-the-cli).
+If your checkout has no `patchula.pkl`, use `--default-config` to skip the
+[interactive prompt](/guide/configuration/#where-the-config-lives).
 
 ## Choose what to change
 
-- To review individual updates, open [the terminal UI](/guide/tui/) with `patchula tui`.
-- To write the changes locally, run [`patchula apply`](/guide/apply/), then review `git diff`. Use `--manager` or `--type` to narrow the selection.
-- To see the PRs a local policy change would produce, use `patchula run --dry-run --dir .` from a directory containing `patchula.pkl`.
+| Goal | Command | Reads |
+|---|---|---|
+| List updates in your checkout | `patchula lookup` | Working tree |
+| Preview local edits | `patchula apply --dry-run` | Working tree |
+| Pick updates one by one | [`patchula tui`](/guide/tui/) | Working tree |
+| Write updates locally, then review `git diff` | [`patchula apply`](/guide/apply/) | Working tree |
+| Preview PRs with local changes | `patchula run --dry-run --dir .` | Local directory with `patchula.pkl` |
+| List updates in a GitHub repository | `patchula lookup acme/my-app` | Default branch |
+| Preview PRs on GitHub | `patchula run --dry-run` | Default branch |
+| Publish branches and PRs | `patchula run` | Default branch |
 
-Before publishing, push any config changes and run `patchula run --dry-run` to check the default branch. Running `patchula run` without `--dry-run` writes to GitHub.
+Before publishing, push your config changes and check them with
+`patchula run --dry-run`. `patchula run` without `--dry-run` writes to GitHub
+and needs a [GitHub App installation token](/server/app/) for signed commits.
+For ongoing updates, we recommend the [GitHub App server](/guide/server/).
 
 ## Working tree or GitHub
 
-| Command | Files read | Where changes go |
-|---|---|---|
-| `patchula lookup` | Current working tree | Report only |
-| `patchula apply` or `patchula tui` | Current working tree | Local files |
-| `patchula lookup acme/my-app` | Default branch on GitHub | Report only |
-| `patchula run` | Default branch of the checkout's GitHub repository | GitHub |
-| `patchula run --dry-run` | Same GitHub branch as `run` | Preview only |
-| `patchula run --dry-run --dir .` | Local directory with `patchula.pkl` | Preview only |
-
 Without a repository argument, `run` uses the checkout's `origin` or its only
-remote. To include uncommitted changes, use a working-tree command. For
-`lookup`, [`apply`](/guide/apply/) and [`tui`](/guide/tui/), see
-[local config discovery](/guide/configuration/#where-the-config-lives) if you
-haven't created a config yet.
+remote. Use `--all-repos` with `run` or `lookup` to scan every repository the
+token can access. To include uncommitted changes, use a working-tree command.
+You can narrow `apply` to a particular `--manager` or update `--type`.
 
 Local scans include tracked files and untracked files that Git doesn't
 ignore. Outside a checkout the Count reads the directory except for `.git`.
@@ -47,7 +40,8 @@ aren't valid repository names the Count uses the SHA-256 of the name instead.
 
 ## Tokens
 
-`run` and `lookup` take the first of these that is set and not empty:
+`lookup`, `run`, `apply` and `tui` use the first nonempty GitHub token
+they find in this order.
 
 1. `PATCHULA_TOKEN`
 2. `GITHUB_TOKEN`

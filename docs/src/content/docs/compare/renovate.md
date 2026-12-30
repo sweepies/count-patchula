@@ -28,38 +28,27 @@ For details, see the [compatibility matrix](/renovate/compatibility/),
 
 ## Where Count Patchula fits better
 
-- **Speed and memory.** On `grafana/grafana`, a cold lookup takes 10.5 s and
-  257 MB peak RSS instead of Renovate's 955 s and 4.1 GB. Warm runs skip
-  unchanged work using validators and receipts. See [benchmarks](/benchmarks/).
-- **Self-hosted server without an enterprise license.** One MIT binary runs
-  the [GitHub App server](/guide/server/): webhooks, scheduled sweeps,
-  multiple installations, a priority queue for dashboard clicks and a
-  [JSON API](/server/api/).
-- **Typed configuration.** `patchula.pkl` validates against a published schema
-  on load, reports errors with file and line, and keeps every default visible
-  instead of buried in a preset.
-- **Built-in advisory checks.** The Count checks exact versions on supported
-  public registries against OSV.dev. He also checks image releases against
-  the publisher's advisories and compares the OS packages and libraries in
-  pinned images' SBOMs. [Security priority](/guide/security/#which-fixes-get-priority)
-  lets qualifying fixes bypass ordinary waits, schedules and PR limits.
-- **Local updates from the terminal.** `patchula lookup`, `patchula apply` and
-  the [TUI](/guide/tui/) work against any local checkout with no server or
-  platform required.
+- **Large repositories.** Lower run time and memory matter most here. The
+  [benchmarks](/benchmarks/) give per-repository results, coverage differences
+  and method.
+- **Self-hosting at scale.** One server covers multiple installations without an
+  enterprise license. See the [server guide](/guide/server/).
+- **Strict, explicit config.** Mistakes fail on load with a file and line. The
+  cost is rewriting your JSON config in Pkl.
+- **Image security.** Besides package advisories, the Count compares the OS
+  packages and libraries in pinned images'
+  [SBOMs](/guide/security/#container-image-rebuilds).
 
 ## Where Renovate fits better
 
-- **Pull requests outside GitHub.com.** On GitLab, Bitbucket, Azure DevOps,
-  Gitea, Forgejo or GitHub Enterprise Server, Count Patchula can
-  [update a local checkout](/guide/local/) but cannot open PRs.
-- **Wider manager coverage.** Bazel, Deno, Swift, Pub, sbt, Mix, Helmfile,
-  Terragrunt and `requirements.txt` are not supported. See the full list of
+- **Other platforms.** The Count can only
+  [update a local checkout](/guide/local/) there.
+- **More ecosystems.** Bazel, Deno, Swift, Pub, sbt, Mix, Helmfile, Terragrunt
+  and `requirements.txt` are among the
   [unsupported managers](/renovate/compatibility/#managers).
-- **Shared presets and escape hatches.** Count Patchula has no remote presets,
-  `postUpgradeTasks`, replacement PRs or automatic config migration. See
+- **Shared presets and escape hatches.** See
   [things that do not carry over](/renovate/migrating/#things-that-do-not-carry-over).
-- **Managed hosting.** Mend runs a hosted Renovate app; Count Patchula is
-  self-hosted only.
+- **Managed hosting.** Mend runs a hosted app.
 
 To set up the App server, see [getting started](/getting-started/). To
 translate an existing `renovate.json`, see [migrating a config](/renovate/migrating/).

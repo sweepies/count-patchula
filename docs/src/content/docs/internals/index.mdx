@@ -5,7 +5,19 @@ description: How the Count is put together, for people working on him.
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
+## Find the code
 
+| To trace | Start in `crates/` | Read |
+|---|---|---|
+| A webhook into the queue | `server/src/webhook.rs`, `cache/src/queue.rs` | [Webhooks and scheduling](/server/events/) |
+| A queued batch or the scheduled sweep | `server/src/runtime.rs` | [Engine](/internals/engine/) |
+| Why a sweep skipped or ran a repository | `engine/src/sweep.rs`, `engine/src/probe.rs` | [Quiet sweeps](/internals/engine/#quiet-sweeps) |
+| Reading files and extracting dependencies | `engine/src/repository.rs`, `engine/src/file_extraction.rs`, `manager/src/` | [Reading a repository](/internals/engine/#reading-a-repository) |
+| Choosing versions | `engine/src/lookup.rs`, `datasource/src/`, `lookup/src/` | [Catalogs and advisories](/internals/engine/#catalogs-and-advisories) |
+| Publishing and cleaning up branches and PRs | `engine/src/write.rs`, `update/src/` | [Branch write path](/internals/engine/#branch-write-path) |
+| Regenerating a lockfile | `tools/src/lockfiles.rs`, `mise-run/src/` | [Running lockfile tools](/internals/tools/) |
+| Polling shared catalogs | `server/src/poller.rs`, `engine/src/poll.rs`, `cache/src/watch.rs` | [Poller](/internals/scheduler/) |
+| Remote commands and the public API | `server/src/remote.rs`, `server/src/public.rs` | [Remote commands](/server/remote/), [Repository API](/server/api/) |
 
 ## Follow one run
 
@@ -32,7 +44,15 @@ Read the threat model before changing what a repository can ask the Count to run
 
 ## Test a change
 
-Use [HTTP fixtures](/internals/http-testing/) to replay registry and GitHub responses offline.
+Use `mise run test` to replay [HTTP fixtures](/internals/http-testing/) offline.
+Check what else needs to change alongside the code.
+
+| Change | What to update |
+|---|---|
+| New HTTP requests | [Record fixtures](/internals/http-testing/#recording) with `mise run fixtures:record`. This sets `PATCHULA_RECORD=1` and uses the network. Review the diff and replay offline. |
+| Extraction or proposal rules | Run `mise run corpus:snapshot` and review `tests/corpus-extraction.tsv` and `tests/corpus-proposals.tsv`. |
+| CLI flags | Run `mise run docs:cli` to regenerate the [CLI reference](/reference/cli/), man page and completions. |
+| New manager, source or version scheme | Add its name in backticks to its guide and the [compatibility matrix](/renovate/compatibility/). The `docs_parity` test in `crates/words` checks both. |
 
 The source lives at
 [sweepies/count-patchula](https://github.com/sweepies/count-patchula).

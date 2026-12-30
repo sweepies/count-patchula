@@ -2,35 +2,19 @@
 title: "Versioning"
 description: "The version schemes Count Patchula understands (semver, Docker, PEP 440, Poetry and others) and how each sorts, matches and rewrites ranges."
 ---
-Each dependency has a version scheme. It decides how versions sort, which update
-class a change belongs to, whether a version satisfies a range, and how a range
-is rewritten.
-
-| Scheme | Used by | Notes |
-|---|---|---|
-| `semver` | npm, Cargo, most GitHub sources | npm and Cargo requirements are parsed separately: bare `1.2.3` is exact in npm and compatible in Cargo |
-| `docker` | container images | a numeric prefix, an optional prerelease (`-rc.1`) and a variant suffix that never changes (`-alpine`, `-bookworm`) |
-| `pep440` | PEP 621, uv | epochs, pre/dev/post and local versions, `~=`, wildcards and exclusions |
-| `poetry` | Poetry | `^` keeps the leftmost nonzero part, `~` allows patches (minors for a bare major), `\|\|` separates alternatives |
-| `go` | Go modules | canonical `v` SemVer and pseudo-versions |
-| `hashicorp` | Terraform | `=`, `!=`, comparisons, `~>` (two- and three-part forms differ) |
-| `maven` | Maven, Gradle | Maven's ordering: `alpha < beta < milestone < rc < snapshot < release < sp`; release variants such as `-jre` are kept |
-| `nuget` | NuGet | SemVer 2 with an optional fourth number; interval ranges like `[2.9.0,3.0)` |
-| `rubygems` | Bundler | letters make a prerelease (`1.0.0.rc1 < 1.0.0`), `~>` |
-| `composer` | Composer | up to four numbers, `alpha < beta < RC < stable < patch`, `^`, `~`, wildcards, hyphen ranges, `\|\|` |
-| `loose` | mise tools, toolchains | numeric dotted versions with an optional `v` |
-
-## Update classes
-
-Major, minor and patch follow each scheme's own components. Cargo counts a
-change in the leftmost nonzero component as major, so `0.3` to `0.4` is major,
-as Cargo's compatibility rules say. A Python epoch change is major. Prereleases
-are only proposed as [release age and channels](/guide/lookup-policy/)
-describes.
+A version policy decides how an update rewrites your declaration. A version
+[scheme](#version-schemes) decides how versions sort and match.
 
 ## Version policies
 
-`versions` decides what happens to the declaration:
+`versions` decides what happens to the declaration. Suppose `package.json` has
+`"react": "^18.2.0"`, the lock has 18.2.0, and 18.3.1 and 19.1.0 are out.
+
+| `versions` | Update to 18.3.1 | Update to 19.1.0 |
+|---|---|---|
+| `preserve` | lock only | `^19.1.0` |
+| `widen` | lock only | `^18.2.0 \|\| 19.1.0` |
+| `exact` | `18.3.1` | `19.1.0` |
 
 - `exact` pins the target. Cargo writes `=1.2.3`, because a bare version in
   Cargo allows compatible releases. Python writes `==`.
@@ -61,7 +45,7 @@ Exact specifiers such as `==2.28` take the full target version.
 | Bundler | as `preserve`: `,` only means "and", so a requirement cannot be extended |
 | Docker, Go, mise tools and single-version toolchain pins | as `preserve`: a declaration is one version, so every policy writes the target |
 | mise tools at a [partial version or `latest`](/guide/mise/#partial-versions-and-latest) | as `preserve`: the declaration stays while it allows the target, and otherwise takes it at the same precision |
-| Ranged toolchain constraints (`engines.node`, Terraform `required_version`) | `preserve` leaves them alone, since widening a supported runtime range needs compatibility evidence the Count does not have |
+| Ranged toolchain constraints (`engines.node`, Terraform `required_version`) | they default to `preserve`, which leaves them alone, since widening a supported runtime range needs compatibility evidence the Count does not have |
 
 ### The default depends on the ecosystem
 
@@ -76,19 +60,21 @@ ecosystems install.
   `=0.23.1` in Cargo fails to resolve when another crate in the tree needs
   `^0.23.2`, where a range lets the resolver pick one version for both.
 
-`engines.node` and Terraform's `required_version` declare the runtimes a
-project supports rather than the one it installs, so they default to
-`preserve` too: a release the constraint allows changes nothing, and one past
-its ceiling is left alone. A version file such as `.nvmrc`, `.node-version`
-or `.terraform-version` pins the installed version and is updated like any
-other pin, and a partial version updates to an exact pin: `.nvmrc` holding
-`20` is written as an exact version such as `20.19.0`.
+Two kinds of declaration default to `preserve` whatever the ecosystem, and
+whatever `defaults.versions` says. A [rule](/guide/rules/#precedence) can still
+change them.
 
-A mise tool declared as `latest`, `lts` or a partial version such as `3.0`
-defaults to `preserve`, because `mise.lock` can record its version. See
-[partial versions and `latest`](/guide/mise/#partial-versions-and-latest). mise
-records no lock entry for `.tool-versions`, so a partial version there updates
-to an exact pin.
+- `engines.node` and Terraform's `required_version` declare the runtimes a
+  project supports. A release the constraint allows changes nothing, and one
+  past its ceiling is left alone.
+- A mise tool declared as `latest`, `lts` or a partial version such as `3.0`
+  leaves the release to mise, which records it in `mise.lock`. See
+  [partial versions and `latest`](/guide/mise/#partial-versions-and-latest).
+
+A version file such as `.nvmrc`, `.node-version` or `.terraform-version` pins
+the installed version and is updated like any other pin. A partial version there
+updates to an exact one: `.nvmrc` holding `20` is written as a version such as
+`20.19.0`. The same applies to `.tool-versions`, which has no lock entry.
 
 Under `preserve` a release the declaration already allows does not edit the
 manifest. When the manifest has a committed lockfile, the update moves that
@@ -125,20 +111,46 @@ rules {
 }
 ```
 
-The built-in rules come first, so a rule of yours overrides them. Assigning a
-new Listing to `rules` drops them, and with them this default, the
-[reference data](/guide/configuration/#reference-data) fast track and the rule that keeps
-[lockfile maintenance](/guide/lockfile-maintenance/) off.
+Your rules [apply after the built-in ones](/guide/rules/#precedence) and
+override them.
 
-Installed npm dependencies follow `versions`. Peer dependencies describe what consumers may use, so they are
-treated differently: a range widens at a new major (`^5` becomes
-`^5 || ^7.0.0`), an exact peer bumps in place, and exact policy never pins a
-peer range.
+Peer dependencies describe what consumers may use, so they
+[ignore `versions`](/guide/rules/#precedence): a range widens at a new major
+(`^5` becomes `^5 || ^7.0.0`), an exact peer bumps in place, and `exact` never
+pins a peer range.
 
 Cargo's `preserve` keeps a satisfying floor, and a two-part requirement that
 crosses a major starts at the new major's floor (`0.30` becomes `1.0` for
 1.1.0). A Terraform provider constraint that already allows the new version is
 left as written, even under exact policy.
+
+## Version schemes
+
+Each dependency has a version scheme. It decides how versions sort, which update
+class a change belongs to, whether a version satisfies a range, and how a range
+is rewritten.
+
+| Scheme | Used by | Notes |
+|---|---|---|
+| `semver` | npm, Cargo, most GitHub sources | npm and Cargo requirements are parsed separately: bare `1.2.3` is exact in npm and compatible in Cargo |
+| `docker` | container images | a numeric prefix, an optional prerelease (`-rc.1`) and a variant suffix that never changes (`-alpine`, `-bookworm`) |
+| `pep440` | PEP 621, uv | epochs, pre/dev/post and local versions, `~=`, wildcards and exclusions |
+| `poetry` | Poetry | `^` keeps the leftmost nonzero part, `~` allows patches (minors for a bare major), `\|\|` separates alternatives |
+| `go` | Go modules | canonical `v` SemVer and pseudo-versions |
+| `hashicorp` | Terraform | `=`, `!=`, comparisons, `~>` (two- and three-part forms differ) |
+| `maven` | Maven, Gradle | Maven's ordering: `alpha < beta < milestone < rc < snapshot < release < sp`; release variants such as `-jre` are kept |
+| `nuget` | NuGet | SemVer 2 with an optional fourth number; interval ranges like `[2.9.0,3.0)` |
+| `rubygems` | Bundler | letters make a prerelease (`1.0.0.rc1 < 1.0.0`), `~>` |
+| `composer` | Composer | up to four numbers, `alpha < beta < RC < stable < patch`, `^`, `~`, wildcards, hyphen ranges, `\|\|` |
+| `loose` | mise tools, toolchains | numeric dotted versions with an optional `v` |
+
+## Update classes
+
+Major, minor and patch follow each scheme's own components. Cargo counts a
+change in the leftmost nonzero component as major, so `0.3` to `0.4` is major,
+as Cargo's compatibility rules say. A Python epoch change is major. Prereleases
+are only proposed as [release age and channels](/guide/lookup-policy/)
+describes.
 
 ## Docker tags
 

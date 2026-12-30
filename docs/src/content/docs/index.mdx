@@ -50,12 +50,12 @@ import SpeedBars from "../../components/SpeedBars.astro";
     <LinkButton href="/guide/how-it-works/" variant="minimal" icon="right-arrow">How it works</LinkButton>
   </Card>
   <Card title="Backed by modern tools" icon="seti:lock">
-    Lockfiles are regenerated with the real tools, from npm to Cargo, Go and uv, installed by mise. npm, pnpm and Yarn Classic locks go through aube, which rewrites them 10 to 20 times faster than npm and pnpm, and every tool's package cache stays warm between runs.
+    The Count uses mise to install lockfile tools such as Cargo, Go and uv. By default, he uses [aube](/ecosystems/javascript/#why-aube-for-npm-pnpm-and-yarn-classic) for faster npm, pnpm and Yarn Classic updates. Package caches stay warm between runs.
 
     <LinkButton href="/guide/lockfiles/" variant="minimal" icon="right-arrow">Lockfiles</LinkButton>
   </Card>
   <Card title="Typed configuration" icon="pkl">
-    Policy is written in Pkl against a published schema. Unknown fields are errors with a file and line, not a silently ignored typo.
+    Policy is written in Pkl against a published schema. Unknown fields are errors with a file and line.
 
     <LinkButton href="/guide/configuration/" variant="minimal" icon="right-arrow">Configuration</LinkButton>
   </Card>
@@ -68,29 +68,26 @@ import SpeedBars from "../../components/SpeedBars.astro";
 
 ## What it does
 
-Point the Count at some repositories with a token and a small Pkl file. He reads
-their manifests through the GitHub API, looks up newer versions, and opens one
-pull request per update, each with a regenerated lockfile, release notes and a
-verified commit signed by GitHub.
+The Count reads your repositories' manifests through the GitHub API, looks up
+newer versions and opens one pull request per update, with a regenerated
+lockfile, release notes and a verified commit signed by GitHub. After
+[installing him](/installation/) and [signing in](/guide/local/#tokens), see
+what he finds in your checkout without changing anything.
 
 ```sh
-patchula run --dry-run acme/my-app   # look first
-patchula run acme/my-app             # then for real
+patchula lookup --default-config
 ```
+
+Run him as a [GitHub App server](/guide/server/) (recommended), with
+[GitHub Actions](/guide/github-actions/) or from your [terminal](/guide/local/).
+A one-line `patchula.pkl` opts a repository in with the [default policy](/guide/configuration/#defaults).
 
 ```pkl
 // patchula.pkl
 amends "PatchulaConfig.pkl"
-
-rules {
-  new Rule {
-    select { updates { "patch" } }
-    apply { merge = true }
-  }
-}
 ```
 
-Over 30 ecosystems are supported, from npm and Cargo to Helm, Terraform and Nix
-flakes. See the [compatibility matrix](/renovate/compatibility/).
+The Count ships with 30 [managers](/guide/managers/), covering npm, Cargo, Helm,
+Terraform, Nix flakes and more. See the [compatibility matrix](/renovate/compatibility/).
 
 Compare Count Patchula with [Renovate](/compare/renovate/) and [Dependabot](/compare/dependabot/).

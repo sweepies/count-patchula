@@ -73,6 +73,19 @@ becomes eligible at 10:00 UTC tomorrow. The next run can propose it.
 - One instant per batch decides eligibility, so every repository in a run sees
   the same answer.
 
+To skip the wait for your own packages, including dated ones from a private
+index, use a rule.
+
+```pkl
+rules {
+  new Rule {
+    note = "Our own packages can skip the wait."
+    select { packages { "glob:@acme/*" } }
+    apply { waitHours = 0 }
+  }
+}
+```
+
 ### Cargo's cooldown
 
 For crates.io updates, Cargo's committed minimum publish age sets a floor
@@ -114,20 +127,10 @@ For all of these, review the update itself rather than rely on the wait.
 
 ### GitHub release dates
 
-GitHub tags take their date from the matching release's publication time, then
-from an annotated tag's tagger date. A lightweight tag with no release is
-undated. Commit timestamps are never used: a commit made months ago and tagged
-today is a release from today.
-
-```pkl
-rules {
-  new Rule {
-    note = "Our own packages can skip the wait."
-    select { packages { "glob:@acme/*" } }
-    apply { waitHours = 0 }
-  }
-}
-```
+The Count never dates a tag by its commit timestamp: a commit made months ago
+and tagged today is a release from today. [Dates and release
+age](/guide/sources/#dates-and-release-age) lists where each source's date comes
+from.
 
 ## Ranges, peers and providers
 

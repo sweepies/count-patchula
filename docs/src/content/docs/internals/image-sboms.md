@@ -38,7 +38,10 @@ list an image whose SBOM gives nothing to compare before its first rebuild.
 `patchula_datasource::Client::image_sbom` (`crates/datasource/src/images.rs`)
 returns `Found`, `Missing`, `NoPlatform` (the index has no such platform; it
 carries the first platform the index does list, skipping attestations) or
-`Gone` (the registry answers 404 for the digest):
+`Gone` (the registry answers 404 for the digest). Docker Official Images, and
+most images built with `docker buildx --sbom`, keep their SBOM in a BuildKit
+attestation in the image index. `actions/attest-sbom` pushes a referrer.
+The sources are tried in this order:
 
 1. GET the manifest by digest and check its SHA-256. An index is searched for
    the platform's manifest and for the attestation manifests whose

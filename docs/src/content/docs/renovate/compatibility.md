@@ -154,31 +154,23 @@ Renovate's other schemes, including `regex` versioning, `node`, `debian`,
 
 ## Options and features
 
+This table covers support and behavior. For direct option translations such as
+`packageRules`, `rangeStrategy`, `schedule` and `customManagers`, see
+[option by option](/renovate/migrating/#option-by-option).
+
 | Renovate | Count Patchula |
 |---|---|
 | JSON or JSON5 config, `extends` and presets | [Pkl](/guide/configuration/), with `amends` and `import`; no presets |
 | Onboarding PR | none; repositories opt in with a config file |
 | Config migration PRs | none |
-| `packageRules` | `rules`, with typed selectors |
-| `groupName` | `group` |
-| `separateMajorMinor` and friends | one PR per update line by default |
-| `rangeStrategy` | `versions`: `exact`, `preserve` or `widen` |
-| `ignoreUnstable: false` | [`permitted = "regex:.*"`](/guide/lookup-policy/#prereleases) allows stable releases and prereleases |
-| `pinDigests` | `digest`, on by default for actions and images; in a workflow `actions.lock` lists, no *new* step-level SHA pin is added ([why](/renovate/departures/#actions-lock-pinning)) |
-| `minimumReleaseAge` | `waitHours`, 24 by default |
 | Cargo's committed `global-min-publish-age` | read as a floor under `waitHours` for the crates.io dependencies it reaches; security fixes bypass it, and the lockfile run's Cargo enforces it on transitive crates too |
-| `schedule`, `timezone` | cron `windows` with a zone; no natural-language schedules |
-| `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate), `perHour` (unlimited by default); a rule skips both with `skipPrLimits` |
-| `rebaseWhen` | `rebase`: `conflicts` or `behind` |
+| `prConcurrentLimit`, `prHourlyLimit` | `concurrent` (10 by default, as in Renovate) and `perHour` |
 | `gitIgnoredAuthors` | no author list; a commit opts in with a [`Patchula-Fixup` trailer](/guide/pull-requests/#fixup-commits) |
 | "Edited/Blocked" notification on a PR whose branch someone else changed | a [tainted callout](/guide/pull-requests/#tainted-branches); the Count also leaves an obsolete PR on such a branch open instead of closing it |
 | rebase/retry checkbox in the PR body | the re-check box; a [rebasing banner](/guide/pull-requests/#the-rebasing-banner) shows while it runs, and while lockfiles are regenerated, much like Dependabot's "Dependabot is rebasing this PR" |
 | `automerge` | `merge`: native auto-merge, or a checked fallback on a later run, with [tooling warnings](/guide/auto-merge/#tooling-warnings) when CI, required checks or delivery are missing |
 | `dependencyDashboard`, dashboard approval | `dashboard`; a held-back update can be created from it |
-| `lockFileMaintenance` | the [`lockfile` update type](/guide/lockfile-maintenance/), off by default |
 | `fetchChangeLogs` | `releaseNotes`; Helm charts also show their own `artifacthub.io/changes`, which Renovate does not read |
-| `customManagers` (regex) | `extractors` |
-| `currentDigest` capture | [`digest` capture](/guide/extractors/#digests): an image's content digest, or the commit of a GitHub or forge tag |
 | `vulnerabilityAlerts`, `osvVulnerabilityAlerts` | [OSV.dev and image publishers' GitHub advisories](/guide/security/), on by default |
 | `transitiveRemediation` | always on for a vulnerable package only `Cargo.lock` or `package-lock.json` (v2 and v3) records: the lockfile moves to the exact fix where every dependent allows it, and no `overrides` are written ([lockfile-only packages](/guide/security/#lockfile-only-packages)) |
 | none, for images themselves | [source repository advisories](/guide/security/#container-image-releases): the tag in use is checked against what the image's GitHub repository publishes |

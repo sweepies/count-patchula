@@ -8,8 +8,8 @@ Use `GET /healthz` to decide whether the process is alive and `GET /readyz` to d
 ## Health check
 
 `/readyz` needs valid settings, a working cache and a
-successful token probe for every allowed installation, and returns 503 while
-draining. Logs are JSON on stderr. `PATCHULA_LOG=debug` adds request-level
+successful token probe for every allowed installation (at least one), and
+returns 503 while draining. Logs are JSON on stderr. `PATCHULA_LOG=debug` adds request-level
 detail.
 
 If the process is alive but unready, check the settings reload logs, the cache directory and the token probe for each allowed installation. A bad settings edit leaves the previous configuration active. Correct it and check `/readyz` again.

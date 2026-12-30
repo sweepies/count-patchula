@@ -18,7 +18,8 @@ logs, with the [exit code](/reference/cli/) `lookup` would give: 1 when a
 repository could not be read, 4 when a lookup failed.
 
 In a checkout with no `patchula.pkl` the Count [asks
-first](/guide/configuration/#where-the-config-lives).
+first](/guide/configuration/#where-the-config-lives). Pass `--default-config` to
+skip the question.
 
 ```text
  Count Patchula   1 repository · 2576 dependencies · 131 updates · 2 selected
@@ -76,16 +77,12 @@ The bar at the bottom lists the keys for the current tab, and says why `w` or
 
 ## Applying updates
 
-Select updates with `space` or `a`, press `w`, then `y`. Only the working tree
-here can be written, with the same edits as
-[`patchula apply`](/guide/apply/#what-gets-written); lockfiles are not
+Select updates with `space` or `a`, press `w`, then `y`. The TUI writes only to
+the working tree here, with the same edits as
+[`patchula apply`](/guide/apply/#what-gets-written). Lockfiles are not
 regenerated. An update that cannot be written in place is skipped with a reason
-and does not stop the rest, as in `patchula apply`. `patchula remote tui`
-browses a server's lookup and is read-only.
+and the rest are still written.
 
-To write updates without picking them, in a script or a pre-commit hook, use
-[`patchula apply`](/guide/apply/). It writes through the same edits, and
-leaves alone, with a reason, what it cannot write in place.
-
-For GitHub repositories the TUI is for looking. Let [`patchula run`](/guide/pull-requests/)
-open the pull requests.
+GitHub repositories and [`patchula remote tui`](/server/remote/) are read-only.
+Use [`patchula run`](/guide/pull-requests/) to open pull requests, or
+[`patchula apply`](/guide/apply/) to write updates from a script.

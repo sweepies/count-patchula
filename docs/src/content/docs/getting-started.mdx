@@ -1,113 +1,104 @@
 ---
 title: Getting started
-description: Set up the GitHub App server, opt in your first repository and follow updates on the dashboard.
+description: Preview updates with one read-only command, then run the Count as a GitHub App server, a GitHub Action or a local CLI.
 ---
 
-import { LinkButton, Steps } from "@astrojs/starlight/components";
-
-**We recommend running the Count as a GitHub App server.** When you tick
-a box on a pull request or the dependency dashboard, GitHub tells the
-Count straight away. He queues the work and can start it before the next
-scheduled run.
-
-One server can look after all your repositories. It renews its own GitHub
-tokens, keeps lockfile tools and caches warm, and shares release and
-advisory checks across repositories.
-
-<LinkButton href="/guide/server/" icon="right-arrow">Set up the GitHub App server</LinkButton>
-
+Start with a read-only lookup in your checkout, then choose how to run him. We
+recommend the [GitHub App server](/guide/server/), which you can set up without
+a local CLI. To skip the preview, go to [open pull requests](#open-pull-requests).
 Already have a server? [Add your repository](#add-a-config).
-Want to see a diff before you deploy? [Try the CLI](#try-the-cli).
-
-## Run him as a server
-
-<Steps>
-
-1. ### Connect GitHub
-
-   [Create the App](/server/app/) and install it on one repository to
-   start. [Configure its credentials](/server/settings/), then
-   [deploy the server](/server/deployment/) with a public HTTPS webhook
-   URL and persistent storage. The container includes the Count and
-   installs the tools it needs. You can do this without a local CLI.
-
-2. ### Add a config
-
-   Check that the App can access the repository and the server allows it.
-   Create `patchula.pkl` at the repository root.
-
-   ```pkl
-   amends "PatchulaConfig.pkl"
-   ```
-
-   That is a complete config. Commit it to the default branch when you're
-   ready for the Count to open pull requests. The push triggers a run.
-   If the repository already has this file, the Count can start as soon
-   as the App has access.
-
-3. ### Check the dashboard
-
-   Open **Count Patchula's dependency dashboard** in the repository's
-   issues. Look for open PRs, pending updates and lookup failures. The
-   [defaults](/guide/configuration/#defaults) include a 24-hour wait for
-   ordinary releases, so a first run can finish without opening a PR.
-
-   Tick **Re-check this repository** to request another run. If the box
-   stays ticked, check [webhook delivery and the queue](/server/events/).
-
-</Steps>
-
-To add another repository, give the App access, check the server's
-[allowlists](/server/settings/) and commit the config there too.
 
 ## Try the CLI
 
 ### Install patchula
 
-For a one-off preview, [install the CLI](/installation/) with [mise](https://mise.jdx.dev).
+[Install the CLI](/installation/) with [mise](https://mise.jdx.dev).
 
 ```sh
 mise use -g --minimum-release-age 0 packslip:sweepies/count-patchula
-patchula --version
 ```
 
 ### Get a token
 
-Sign in with the GitHub CLI or set `PATCHULA_TOKEN` to a token with read
-access. See [token order](/guide/local/#tokens) if you have several
-credentials configured.
+Lookups need a GitHub token. Sign in with `gh auth login`, or set
+`PATCHULA_TOKEN` to a token with read access. See
+[token order](/guide/local/#tokens) if you have several credentials.
 
 ### Preview the changes
 
-Save the [config above](#add-a-config) in your checkout. You can check it
-and preview the changes before committing it.
+Run this in your checkout.
+
+```sh
+patchula lookup --default-config
+```
+
+He lists available updates and explains what he skipped. Your files and GitHub
+stay as they are. `--default-config` uses the defaults when the checkout has no
+`patchula.pkl`. If something is missing, see
+[missing updates](/troubleshooting/missing-updates/).
+
+To preview pull requests as well, save the [config below](#add-a-config) as
+`patchula.pkl`, check it and preview the planned changes.
 
 ```sh
 patchula config check .
 patchula run --dry-run --dir .
 ```
 
-For a config already on GitHub, use `patchula run --dry-run acme/my-app`
-with your repository name. Both previews show planned branches and
-manifest diffs without writing to GitHub. For example, an update to
-`package.json` might appear as a single file.
+It shows planned branches and manifest diffs without writing to GitHub. For
+example, an update to `package.json` might appear as a single file.
 
 ```text
 planned  patchula/lodash-4.x  1 file
 ```
 
-The live run also regenerates any required [lockfiles](/guide/lockfiles/)
-before opening the PR. Those changes won't appear in the dry-run diff.
+A live run also regenerates any required [lockfiles](/guide/lockfiles/) before
+opening the PR. Those changes don't appear in the dry-run diff. For a config
+already on GitHub, use `patchula run --dry-run acme/my-app` with your
+repository name.
 
-### Open pull requests
+## Open pull requests
 
-With the server running, push the config to the default branch. You can
-also [start a server run from your terminal](/server/remote/).
+### Add a config
 
-For a one-off run without a server, set `PATCHULA_TOKEN` to a
-[GitHub App installation token](/server/app/) so GitHub can sign the
-commits, then run `patchula run acme/my-app`. For scheduled runs on a
-CI runner, use the [GitHub Action](/guide/github-actions/).
+Create `patchula.pkl` at the repository root. This one line gives you the
+[defaults](/guide/configuration/#defaults).
+
+```pkl
+amends "PatchulaConfig.pkl"
+```
+
+Commit the file to the default branch when you're ready for PRs. If the
+GitHub App already manages this repository, the push triggers a run.
+
+### Choose how to run the Count
+
+- **[GitHub App server](#run-him-as-a-server) (recommended).** Respond to
+  pushes and dashboard checkboxes between scheduled runs.
+- **[GitHub Actions](/guide/github-actions/).** Run on a schedule without
+  hosting a service.
+- **[Local CLI](/guide/local/).** For a one-off run, set `PATCHULA_TOKEN` to a
+  [GitHub App installation token](/server/app/) so GitHub can sign the commits,
+  then run `patchula run acme/my-app` with your repository name.
+
+## Run him as a server
+
+### Connect GitHub
+
+Follow the [server setup checklist](/guide/server/#set-up-a-server). If you
+already run a server, check its [allowlists](/server/settings/#settings) and
+give the App access to the repository. By default, GitHub's installation
+webhook queues a run even if `patchula.pkl` was already there.
+
+### Check the dashboard
+
+Open **Count Patchula's dependency dashboard** in the repository's issues.
+Look for open PRs, pending updates and lookup failures. The default
+[24-hour release-age wait](/guide/lookup-policy/#the-release-age-wait) can
+leave a first run with no PRs.
+
+Tick **Re-check this repository** or [start a run from your terminal](/server/remote/).
+If the box stays ticked, check [webhook delivery and the queue](/server/events/).
 
 ## Where to go next
 

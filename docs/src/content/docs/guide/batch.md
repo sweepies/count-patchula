@@ -4,6 +4,7 @@ description: "Collect reviewed updates into one batch pull request by ticking a 
 ---
 Collect reviewed updates in one PR per repository and base branch.
 The batch keeps the versions you reviewed.
+The batch PR skips [PR limits](/guide/pull-requests/#limits-and-holds).
 
 ## Adding an update
 
@@ -37,13 +38,19 @@ batch PR closes. Closing the batch PR without merging sends every item back.
 
 ## Merging
 
-The batch never auto-merges unless you say so:
+The batch uses `defaults.commitPrefix`, giving a title such as
+`chore(deps): batch of 3 updates`. Adding a security fix leaves that prefix
+in place and adds no `[security]` suffix.
+
+Auto-merge for the batch is off by default. Enable it with `prs.batchMerge`.
+Individual `merge` rules, including `security.apply.merge`, have no effect on
+the batch.
 
 ```pkl
 prs { batchMerge = true }
 ```
 
-Then it merges behind the same [check gates](/guide/auto-merge/) as any other
+With it on, the batch merges behind the same [check gates](/guide/auto-merge/) as any other
 update.
 
 ## Skipping redundant CI

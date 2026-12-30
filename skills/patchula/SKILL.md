@@ -42,7 +42,7 @@ completion; a vendored copy is the one evaluated.
 Unknown fields are errors, so read the schema rather than guessing a field:
 https://count-patchula.sweepy.dev/reference/configuration/. Rules, selectors
 and what a rule can change are in
-https://count-patchula.sweepy.dev/guide/configuration/.
+https://count-patchula.sweepy.dev/guide/rules/.
 
 ## Run it
 

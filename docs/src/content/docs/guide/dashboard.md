@@ -52,10 +52,7 @@ CLI, checked actions wait for the next live run.
 - Add an open PR to the batch: move that open update PR into the
   [batch PR](/guide/batch/) and close the original, the same as ticking the box
   on the PR itself.
-- Create a held-back update now: skip the release-age wait, PR limit or
-  schedule window for that one update. Everything else (digest pins, lockfile
-  generation and ownership checks) still applies, and a hold by a committed
-  Cargo cooldown is the wait a tick cannot waive, so it carries no box.
+- [Create a held-back update now](#create-a-held-back-update-now).
 - Recreate a closed update: open a new PR for the same target and leave the old
   one closed.
 - Retry a failed lookup: fetch the source again despite cached freshness.
@@ -69,10 +66,17 @@ A box only counts when the Count's own hidden action marker is on that line and
 the issue is his. Copies made by someone else, duplicate actions and examples in
 code fences are ignored.
 
-A release-age target you create early is remembered, in the cache and in a
-marker on the resulting PR, so a later run does not revert it while its wait is
-still running.
+### Create a held-back update now
 
+The box skips the release-age wait, [PR limit](/guide/pull-requests/#limits-and-holds)
+or schedule window for that one update. Digest pins, lockfile generation and
+ownership checks still apply. An update that is also blocked, such as one whose
+target digest is unavailable, shows that reason and has no box.
+
+A ticked release-age box lasts while that version is held back. A release-age
+target you create early is remembered, in the cache and in a marker on the
+resulting PR, so a later run does not revert it while its wait is still
+running.
 
 ## Issue updates
 

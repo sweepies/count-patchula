@@ -103,8 +103,8 @@ one follow-up batch.
 | State changed during the write | Report `stale` and requeue after a minute. After three consecutive requeues the next race counts as a failure. A concurrent error takes precedence. |
 | Shutdown | Stop accepting work, drain for `--shutdown-timeout-secs` (default 60) and requeue unfinished work without counting a failure. |
 
-Queue rows survive restarts. Give CLI jobs a separate cache because only
-one server can hold the cache lock.
+Queue rows survive restarts. Each server needs its own cache directory, and
+CLI jobs should use a separate one. See [looking after the cache](/guide/server/#look-after-the-cache).
 
 ### How quickly changes appear
 

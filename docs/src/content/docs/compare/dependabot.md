@@ -22,43 +22,29 @@ GitHub.com, and the CLI updates local checkouts directly.
 
 ## Where Count Patchula fits better
 
-- **Central policy.** One rule matches by package, manager, file, update type
-  or current version and sets grouping, release-age wait, version strategy or
-  auto-merge across every ecosystem. Dependabot repeats most options in each
-  entry.
-- **Built-in auto-merge.** Set `merge = true` on a rule instead of maintaining
-  a workflow that reads Dependabot metadata. Count Patchula enables GitHub's
-  native auto-merge when the repository supports it.
-- **Broader infrastructure tooling.** Reads [mise](/guide/mise/),
-  [Pkl](/ecosystems/pkl/), Flux, Kustomize, [GitLab CI and Woodpecker](/ecosystems/ci/),
-  none of which Dependabot supports. See the [ecosystem overview](/ecosystems/overview/).
-- **Dependency dashboard.** Lists advisories by severity, updates held back by
-  release age, windows or PR limits, failed lookups and closed updates, with
-  checkboxes to trigger or batch them.
-- **Lockfile refresh.** One PR a week, once a rule turns it on, moves everything
-  the manifests already allow, transitive dependencies included, without editing
-  them.
-- **Local checkout updates.** `patchula lookup`, `patchula apply` and the
-  [TUI](/guide/tui/) work before you push. Dependabot operates through PRs only.
-- **Multi-repository scaling.** One server shares warm caches, lockfile tools
-  and per-batch package lookups across every installed repository. See
-  [how it works](/guide/how-it-works/).
+- **Central policy.** One [rule](/guide/rules/) can set grouping, waits or
+  auto-merge across every ecosystem, where Dependabot repeats most options in
+  each entry.
+- **Broader infrastructure tooling.** [mise](/guide/mise/),
+  [Pkl](/ecosystems/pkl/), Flux, Kustomize and
+  [GitLab CI and Woodpecker](/ecosystems/ci/) have no Dependabot support.
+- **Updates before you push.** `patchula lookup`, `patchula apply` and the
+  [TUI](/guide/tui/) work on a local checkout.
+- **Many repositories.** One server shares caches and lookups across them. See
+  [benchmarks](/benchmarks/) for lookup speed measured against Renovate.
 
 ## Where Dependabot fits better
 
-- **Zero setup.** Dependabot needs no server, App or token. Opening pull
-  requests with Count Patchula requires a [GitHub App](/server/app/) plus
-  either a server or a scheduled workflow.
-- **GitHub Enterprise Server.** Count Patchula opens PRs on GitHub.com only.
+- **Zero setup.** The Count needs a [GitHub App](/server/app/) and a server or
+  scheduled workflow.
+- **GitHub Enterprise Server.** The Count opens PRs on GitHub.com only.
 - **Specific ecosystems.** Bazel, Conda, Deno, Swift, Pub, sbt, Hex, git
-  submodules and `requirements.txt` are not supported. Missing managers are
-  listed under Renovate's names in the
-  [compatibility matrix](/renovate/compatibility/#managers).
-- **Native Security tab integration.** Dependabot alerts and security updates
-  live inside GitHub's security UI. Count Patchula reports advisories on its
-  dashboard and in PR bodies.
-- **Small setups.** For a few repositories with a simple `dependabot.yml`,
-  migrating may not pay for itself.
+  submodules and `requirements.txt` are
+  [not supported](/renovate/compatibility/#managers).
+- **Security tab integration.** The Count reports advisories on his dashboard
+  and in PR bodies.
+- **Small setups.** A few repositories with a simple `dependabot.yml` may not
+  repay the migration.
 
 ## Switching from Dependabot
 
@@ -91,7 +77,7 @@ GitHub.com, and the CLI updates local checkouts directly.
 | `versioning-strategy` | `apply { versions = "exact" \| "preserve" \| "widen" }` |
 | `open-pull-requests-limit` | `prs { concurrent }` (default 10) |
 | `rebase-strategy` | `prs { rebase = "conflicts" \| "behind" }` |
-| `labels` | `defaults { labels { ... } }` or `apply { labels { ... } }` |
+| `labels` | Append with `defaults { labels { "bot" } }` or [replace the list in a rule](/guide/rules/#replacing-and-clearing-values) with `apply { labels = new Listing { "frontend" } }` |
 | `commit-message` `prefix` | `defaults { commitPrefix = "..." }` or `apply { commitPrefix = "..." }` |
 | `registries` | Operator [`registries`](/guide/private-registries/) in the server settings file |
 | Auto-merge workflow | `apply { merge = true }` |

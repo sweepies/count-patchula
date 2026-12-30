@@ -179,8 +179,11 @@ still fails the run.
 
 The title and commit message use `<commitPrefix> update <dependency> to <version>`
 or `<commitPrefix> pin dependencies`. The defaults are `chore(deps):` for
-ordinary updates and `fix(deps):` for updates with security priority. The
-default label is `dependencies`.
+ordinary updates and `fix(deps):` for updates with
+[security priority](/guide/security/#which-fixes-get-priority). Only the latter
+get `[security]` at the end of the title and commit message. The
+[batch PR](/guide/batch/#merging) always uses its own title without the suffix.
+The default label is `dependencies`.
 
 Start with the [tooling warnings](/guide/auto-merge/#tooling-warnings),
 [security summary](/guide/security/) and update table. When the source
@@ -249,46 +252,28 @@ repository. Tool and cache warnings from the write itself don't change
 
 ## Limits and holds
 
-`concurrent` caps open PRs, at 10 by default, and `perHour` caps PRs created in
-the last hour, with no cap by default. An update that is held waits for the
-condition that holds it, and no other:
+The [dashboard](/guide/dashboard/#create-a-held-back-update-now) shows why
+each update is waiting and which ones you can create early. Without the
+dashboard the Count waits silently.
 
-- `concurrent`: until an open PR merges or closes, which frees a slot at once;
-- `perHour`: until the PRs created in the last hour age out. A PR still counts
-  after it merges or closes, so merging or closing it frees no hourly capacity;
-- a schedule window: until the next window opens;
-- the release-age wait: until the release is old enough.
+| Hold | Default | When it clears |
+|---|---|---|
+| `prs.concurrent` | 10 open PRs | Merging or closing a PR frees a slot immediately. |
+| `prs.perHour` | Unlimited | Each PR stops counting an hour after creation, even if it merged or closed earlier. |
+| Schedule window | Any time for ordinary updates | The [next window](/guide/rules/#what-a-rule-can-change) opens. |
+| Release age | 24 hours for dated releases | The release reaches the [minimum age](/guide/lookup-policy/#the-release-age-wait). |
 
-The [dashboard](/guide/dashboard/) shows each held update with its reason and a
-box to create it now; without the dashboard the updates wait silently. The box
-lifts only these waits: an update that is also blocked, such as one whose
-target digest is unavailable, shows that reason instead and has no box. A
-release-age box, once ticked, lasts while that version is held back. A first
-run on a repository with many outdated dependencies opens ten ordinary PRs and
-lists the rest, and later runs open more as slots free up.
+Set either PR limit to `null` to remove it. Three kinds of PR can open even
+when a limit is reached. **They still count toward both limits**, so the
+number of open PRs can exceed the cap and ordinary updates may have to wait.
 
-An update with [security priority](/guide/security/#which-fixes-get-priority)
-skips the `concurrent` and `perHour` checks, so the total can pass 10.
-Moderate, low and unrated fixes for packages inside an image do not
-qualify on their own.
-
-A security PR still counts toward `concurrent` while open and toward
-`perHour` for the hour after creation, even if merged or closed in that
-hour. This can leave less room for ordinary updates.
-`security.apply` can still hold a fix by other means, such as `active`,
-`waitHours` or `windows`. `concurrent = null` removes the cap.
-
-A rule with `skipPrLimits = true` lets the updates it selects skip both checks
-in the same way, and their PRs count like a security fix's. A PR with several
-updates skips the checks only when every one of them has it. Use it for updates
-that must not queue behind the others, such as
-[your own images](/guide/auto-merge/#your-own-images).
-
-The batch PR skips both checks too. It replaces the PRs it carries, which close
-once it is open, so it never adds to the number of open PRs. Like a security
-fix it is still counted: it is one of the PRs created in the last hour for
-`perHour` for an hour after it opens, and the PRs it closes keep counting there
-until their own hour is up.
+- **[Security priority](/guide/security/#which-fixes-get-priority).**
+  `security.apply` can still hold a fix through `active`, `waitHours` or `windows`.
+- **[Rule exceptions](/guide/auto-merge/#your-own-images).**
+  To skip the limits with `skipPrLimits = true`, every update in the PR needs
+  that setting.
+- **[The batch PR](/guide/batch/).** Once the batch opens, the individual PRs
+  close. Each still counts toward the hourly limit until its own hour is up.
 
 ## Repeat runs
 

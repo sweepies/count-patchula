@@ -9,6 +9,10 @@ Operator settings are a Pkl file that amends the bundled `PatchulaSettings.pkl`,
 the same file the CLI reads. They are separate from repository configs, which
 amend `PatchulaConfig.pkl`. Only the server reads the `server` section.
 
+`patchula serve` requires a settings file, named by `--settings` or
+`PATCHULA_SETTINGS`. The container image ships one that only amends
+`PatchulaSettings.pkl`. Add only the settings you want to change.
+
 ```pkl
 // /etc/patchula/settings.pkl
 amends "PatchulaSettings.pkl"

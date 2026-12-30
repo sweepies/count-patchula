@@ -10,7 +10,7 @@ once per scope and writes the same `catalog`, `osv-listing` and
 fresh inputs from the store. They read through when a row is past its bound
 or its view lacks the versions a run needs.
 
-The sweep still runs on `sweepCron`. A poll updates its row without starting
+Sweeps run on `sweepCron`. A poll updates its row without starting
 a run. A registry's [publish event](#publish-events) triggers a run for
 the repositories that read the package.
 
@@ -39,8 +39,8 @@ its installation relaxes it at once.
 
 mise listings and flake inputs run tools under a repository's token; they
 stay unwatched (a bound of 0), as do digests, which every run and every quiet check reads live.
-An unwatched input is read by runs as it was before the poller: its row is
-never polled, and a run never serves it from the store. An OSV query is
+An unwatched input's row is never polled, and a run never serves it from the
+store. An OSV query is
 unwatched too when `advisoryFreshnessSecs` is 0, as are a source
 repository's advisories.
 
@@ -112,8 +112,8 @@ settle records), and the view's candidates cover what the run needs. The
 run's own bound counts because the row's covers only dependents already
 settled: a repository that starts reading a catalog, or waits less for it,
 is never served by a bound a slower reader set. Otherwise the run reads
-through exactly as before (the stored view inside its reuse window, else a
-lookup), stores the view, and its settle records the observation, so a late
+through (the stored view inside its reuse window, else a lookup), stores the
+view, and its settle records the observation, so a late
 or stopped poller costs requests, never freshness. When it reads a key
 through, the run describes the versions the stored view described as well
 as its own, so readers whose floors differ do not take turns reading the
@@ -208,40 +208,35 @@ Those repositories are queued with the delivery, in the class of completed
 checks, so each gets a full run. A digest needs no mark: every run reads it
 live.
 
-Only a repository whose last complete run read the package is run. Its
-credentials reached the package, or the package is public, so the event
-tells it nothing it could not read; a repository that names a package it
-cannot read has no content in its input row and is not run (see the
-[threat model](/internals/threat-model/)). The event crosses installations
-for the same reason: it wakes a reader, and gives it nothing.
+Only a repository whose last complete run read the package is run, in any
+installation. A repository that names a package it cannot read has no content
+in its input row. The [threat model](/internals/threat-model/#consequences)
+explains why an event may wake a reader.
 
 A lost delivery leaves the bounds below.
 
 ## Bounds
 
-The poller keeps each bound the Count promised before it, with one interim
-exception: a catalog with no release-age wait. A run before the poller read
-such a catalog on every sweep, so a release was seen within one sweep. Now a
-run serves the catalog the poller confirmed within `pollSecs`, and a change
-the poller finds waits for the next sweep, since nothing wakes the
-repository yet. A release, prerelease or deprecation of a no-wait package is
-therefore acted on within `pollSecs` plus one sweep, up to two hours at the
-defaults. This covers every repository whose rules give a package no wait,
-including `security.apply.waitHours = 0`. It does not delay a fix for a
-known advisory: while a dependency is vulnerable, the second pass reads its
-catalog live on every run, so a fix release is seen at the next sweep as
-before. Advisory listings keep their bound, `advisoryFreshnessSecs` plus one
-sweep, which is what runs before the poller had, and catalogs with a wait
-keep `reuse_hours(wait)` plus one sweep.
+An upstream change is acted on within these times.
 
-Once a changed row wakes the repositories that read it, the no-wait bound
-comes back to about one poll interval plus the wake delay.
+| Change | Bound |
+|---|---|
+| Release, prerelease or deprecation of a package with no release-age wait | `pollSecs` plus one sweep, up to two hours at the defaults |
+| Catalog with a release-age wait | `reuse_hours(wait)` plus one sweep |
+| Advisory listing | `advisoryFreshnessSecs` plus one sweep |
+| Fix release for a dependency already known to be vulnerable | The next sweep, since the second pass reads its catalog live on every run |
+| [Publish event](#publish-events) | Readers are queued at once. A release-age wait still applies. |
 
-A repository without a config reads no catalog or advisory. The sweep
-skips it while its probe finds no `patchula.pkl`
-(see the [quiet sweep](/internals/engine/)), so a config added by a push
-whose webhook was lost is acted on at the next sweep; with the webhook it
-is acted on at once.
+The no-wait bound covers every repository whose rules give a package no wait,
+including `security.apply.waitHours = 0`. It is longer than one sweep because a
+run serves the catalog the poller confirmed within `pollSecs`, and a change the
+poller finds waits for the next sweep.
+
+A repository without a config reads no catalog or advisory. The sweep skips it
+while its probe finds no `patchula.pkl` (see the
+[quiet sweep](/internals/engine/#quiet-sweeps)), so a config added by a push
+whose webhook was lost is acted on at the next sweep. With the webhook it is
+acted on at once.
 
 ## Lost webhooks
 
@@ -300,14 +295,13 @@ probing until the budget resets.
 
 ## Not yet
 
-- Digests (refs, mutable tags, image tags) are read by every run and by
-  every quiet check, never by the poller: a poll bound would add to the
-  one sweep a moved tag may take today, or need a poll every few minutes
-  to stay inside it (see [the quiet sweep](/internals/engine/)).
-- A row the poller finds changed wakes nothing: runs still come from
-  `sweepCron`, so a change is acted on at the next sweep, and a no-wait
-  catalog's bound is `pollSecs` plus one sweep (see [bounds](#bounds)).
-  Only a [publish event](#publish-events) runs a row's readers.
+- The poller never reads digests (refs, mutable tags, image tags). Every run
+  and quiet check reads them. A poll bound would add to the one sweep a moved
+  tag may take, or need a poll every few minutes to stay inside it.
+- A row the poller finds changed wakes nothing. Only a
+  [publish event](#publish-events) runs a row's readers. Waking them would
+  bring the no-wait [bound](#bounds) down to about one poll interval plus the
+  wake delay.
 - With the sweep still hourly, a run reads through any row past its bound.
-  The guard that enqueues the fleet when the oldest overdue `poll_at` is more
+  A guard that enqueues the fleet when the oldest overdue `poll_at` is more
   than two intervals late belongs with the timer that replaces the sweep.

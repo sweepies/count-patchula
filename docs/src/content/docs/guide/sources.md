@@ -112,10 +112,9 @@ version or runtime range can make the entire listing relevant.
 | GitLab tags | Annotated tag date |
 | mise | The date supplied by the backend |
 
-Docker and OCI tags, Terraform versions, Gitea and Forgejo tags, hosted
-runner labels and lightweight tags without release dates have
-[no age wait](/guide/lookup-policy/#releases-without-a-date). A failed date request or an invalid timestamp
-leaves the version unchecked. A positive wait holds it until a later lookup
-succeeds.
+Some releases have no date and so
+[no age wait](/guide/lookup-policy/#releases-without-a-date). A failed date
+request or an invalid timestamp leaves the version unchecked, and a positive
+wait holds it until a later lookup succeeds.
 
 For release notes see [finding the upstream](/guide/release-notes/#finding-the-upstream).

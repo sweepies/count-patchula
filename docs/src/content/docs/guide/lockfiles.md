@@ -13,10 +13,13 @@ without a manifest edit.
 | Lockfile | Tool | Command |
 |---|---|---|
 | `aube-lock.yaml`, `pnpm-lock.yaml` | aube | `aube install --lockfile-only --ignore-scripts --fix-lockfile`, once per lockfile, with aube's `default-lockfile` set to that file's name |
-| `package-lock.json`, `npm-shrinkwrap.json` | aube, or npm | `npm install --package-lock-only --ignore-scripts`; format v1 locks are [refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `package-lock.json`, `npm-shrinkwrap.json` | aube (default) | `aube install --lockfile-only --ignore-scripts --fix-lockfile`, with `default-lockfile` set to that file's name. [Format v1 is refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `package-lock.json`, `npm-shrinkwrap.json` with `lockfiles.npmEngine = "npm"` | npm | `npm install --package-lock-only --ignore-scripts --no-audit --no-fund`. A [vulnerable transitive package](#lockfile-only-packages) in `package-lock.json` uses npm even with the default setting |
 | `yarn.lock` (Classic, v1) | aube | `aube install --lockfile-only --ignore-scripts --fix-lockfile`, with `default-lockfile` set to `yarn.lock` |
 | `yarn.lock` (Berry) | Yarn | `yarn install --mode=update-lockfile`, or `yarn up --recursive '**' --mode=update-lockfile` for maintenance from Yarn 3 |
 | `bun.lock` | Bun | `bun install --lockfile-only --ignore-scripts` |
+| `bun.lockb` | none | not regenerated, see [what is refused](/troubleshooting/lockfiles/#what-is-refused) |
+| `gradle.lockfile` | none | not regenerated, see [what is refused](/troubleshooting/lockfiles/#what-is-refused) |
 | `Cargo.lock` | Cargo | `cargo update -p <crate>@<old> --precise <target>` |
 | `go.sum` | Go | `go get <module>@<target>`, then `go mod tidy`; see [Go](/ecosystems/go/#gosum) |
 | `.terraform.lock.hcl` | Terraform | `terraform providers lock` |
@@ -67,8 +70,8 @@ For a [vulnerable transitive package](/guide/security/#lockfile-only-packages),
 the Count can change the lock alone in two formats.
 
 - **Cargo** runs `cargo update -p <crate>@<current> --precise <fix>`.
-- **npm** runs twice for `package-lock.json` regardless of `lockfiles.npmEngine`.
-  A temporary root override moves every copy at the vulnerable version.
+- **npm** runs twice for `package-lock.json` regardless of `lockfiles.npmEngine`,
+  because aube keeps an entry that its dependents' ranges exclude. A temporary root override moves every copy at the vulnerable version.
   The second pass restores the original manifest and lets npm check every
   dependent's range.
 
@@ -79,12 +82,11 @@ never enters the PR. Other locks in the directory regenerate normally,
 with `yarn.lock` set aside while npm runs.
 
 :::caution[Not supported]
-Binary `bun.lockb` and `gradle.lockfile` are not regenerated. Bun 1.4
-rewrites a committed `bun.lockb` in place, but the Count writes text files
-only. An update to a manifest with one of those beside it holds as
-lockfile-pending, with the lockfile named in the reason, rather than opening a
-PR whose lock disagrees with the manifest. `Pipfile.lock` holds its updates
-too, for the reason under [what is refused](/troubleshooting/lockfiles/#what-is-refused).
+Binary `bun.lockb` and `gradle.lockfile` are not regenerated. An update to a
+manifest with either beside it holds as lockfile pending, so no PR is opened
+whose lock disagrees with the manifest. `Pipfile.lock` holds its updates the
+same way. See [what is refused](/troubleshooting/lockfiles/#what-is-refused)
+for the reasons and what to do.
 :::
 
 aube keeps its own `aube-lock.yaml`, in pnpm's v9 format, beside the manifest.
@@ -115,16 +117,9 @@ with `--with-all-dependencies --minimal-changes`.
   target for one resolution, restores the manifest, and resolves again, which
   keeps the locked version and writes the original constraint back into the
   lock. The manifest in the PR is untouched.
-- The version the update starts from is the one the lockfile records for the
-  manifest's own dependency (for Cargo, the crates.io edge of the manifest's
-  package, or of every member for a workspace root; not another version of the
-  same crate locked for a dependent, a path dependency outside the workspace or
-  a git dependency), and the
-  new lock must record the target or nothing is published. A workspace root's
-  members are read from the manifests in the scan. A virtual root (a
-  `[workspace]` with no `[package]`) with none of them there has no locked
-  version for its dependencies and gets no lock-only update; a root with its own
-  `[package]` always counts that package's dependencies, members or not.
+- The Count starts from the version locked for the manifest's own dependency.
+  He publishes the update only if the new lock records the target. See
+  [how Cargo workspace members are matched](/ecosystems/rust/#lockfile).
 - Without a committed lockfile there is nothing to change, so the release is
   not an update.
 
@@ -139,23 +134,6 @@ only the pins of the tools it runs, so a malformed pin for another tool fails
 only the lockfiles that tool regenerates. When the repository leaves a
 tool unpinned, the runner uses the version in
 [`defaults.toml`](https://github.com/sweepies/count-patchula/blob/main/crates/tools/src/lockfiles/defaults.toml).
-
-| Tool | Default |
-|---|---|
-| Node | 26.14.0 |
-| aube | 2.11.3 |
-| Yarn | 4.19.0 (Berry) |
-| Bun | 1.4.5 |
-| Rust | 1.100.1 |
-| Go | 1.27.4 |
-| Terraform | 1.17.3 |
-| Python, uv | 3.15.2, 0.13.13 |
-| Helm | 4.3.2 |
-| Pkl | 0.33.1 |
-| Ruby | 4.0.10 |
-| PHP, Composer | 8.5.8, 2.10.3 |
-| APM | 1.0.0 |
-| gh-actions-lock | 0.5.1 |
 
 ## Running the tools
 
